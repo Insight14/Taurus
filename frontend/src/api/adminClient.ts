@@ -165,4 +165,52 @@ export class AdminClient {
       method: "POST",
     });
   }
+
+  getCacheQuality(): Promise<{
+    config: {
+      enabled: boolean;
+      similarity_threshold: number;
+      max_temperature: number;
+      shadow_sample_rate: number;
+      shadow_budget_cap_usd_micro: number;
+      target_false_hit_rate: number;
+    };
+    entry_count: number;
+    pending_recommended_threshold: number | null;
+    shadow_budget: {
+      cap_usd_micro: number;
+      spent_usd_micro: number;
+      reserved_usd_micro: number;
+    };
+    calibration: {
+      current_threshold: number;
+      recommended_threshold: number | null;
+      target_false_hit_rate: number;
+      sample_count: number;
+      applied: boolean;
+      curve: Array<{
+        threshold: number;
+        total_above: number;
+        false_hits_above: number;
+        hit_rate: number;
+        estimated_false_hit_rate: number;
+      }>;
+    };
+  }> {
+    return this.request("/admin/cache/quality");
+  }
+
+  calibrateCache(autoApply: boolean): Promise<{
+    current_threshold: number;
+    recommended_threshold: number | null;
+    applied: boolean;
+  }> {
+    return this.request(`/admin/cache/calibrate?auto_apply=${autoApply ? "true" : "false"}`, {
+      method: "POST",
+    });
+  }
+
+  approveCacheThreshold(): Promise<{ applied: boolean; similarity_threshold: number }> {
+    return this.request("/admin/cache/approve", { method: "POST" });
+  }
 }

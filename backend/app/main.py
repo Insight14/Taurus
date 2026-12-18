@@ -28,6 +28,7 @@ from app.core.redis_client import (
     create_redis_client,
     create_redis_pool,
 )
+from app.core.semantic_cache import SemanticCacheManager
 from app.core.telemetry import TelemetryPublisher, init_tracer
 from app.core.tokens import PricingTable
 from app.replay.trace import TraceRecorder
@@ -100,6 +101,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     provider_gate = ProviderGate(redis_client, lua_registry)
     fair_queue = FairQueueCoordinator(provider_gate)
     agent_guard = AgentRunGuard(redis_client, lua_registry)
+    pricing_table = PricingTable.from_yaml(settings.pricing_path)
+    semantic_cache = SemanticCacheManager(
+        session_factory=session_factory,
+        budget_manager=budget_manager,
+        pricing_table=pricing_table,
+        settings=settings,
+    )
 
     app.state.redis_pool = pool
     app.state.redis = redis_client
@@ -112,7 +120,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.provider_gate = provider_gate
     app.state.fair_queue = fair_queue
     app.state.agent_guard = agent_guard
-    app.state.pricing_table = PricingTable.from_yaml(settings.pricing_path)
+    app.state.semantic_cache = semantic_cache
+    app.state.pricing_table = pricing_table
     app.state.telemetry = telemetry
     app.state.trace_recorder = trace_recorder
     app.state.broadcaster = broadcaster
@@ -122,6 +131,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await semantic_cache.stop()
         await fair_queue.stop()
         await broadcaster.stop()
         await telemetry.stop()

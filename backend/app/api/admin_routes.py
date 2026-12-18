@@ -27,6 +27,11 @@ from app.core.auth import (
 from app.core.budget import BudgetManager
 from app.core.fair_queue import FairQueueCoordinator
 from app.core.provider_gate import ProviderGate
+from app.core.semantic_cache import (
+    CalibrationReport,
+    SemanticCacheConfig,
+    SemanticCacheManager,
+)
 from app.models.db_models import IpBanDB, TierConfigDB, VirtualKeyDB
 from app.models.schemas import (
     AuthTokenRequest,
@@ -433,6 +438,45 @@ async def reset_agent_run(run_id: str, request: Request) -> dict[str, object]:
     guard: AgentRunGuard = request.app.state.agent_guard
     await guard.reset_run(run_id)
     return {"reset": True, "run_id": run_id}
+
+
+@admin_router.get("/cache/quality", dependencies=[Depends(require_admin)])
+async def get_cache_quality(request: Request) -> dict[str, object]:
+    cache: SemanticCacheManager = request.app.state.semantic_cache
+    return await cache.get_quality_stats()
+
+
+@admin_router.put(
+    "/cache/config", response_model=SemanticCacheConfig, dependencies=[Depends(require_admin)]
+)
+async def update_cache_config(
+    payload: SemanticCacheConfig,
+    request: Request,
+) -> SemanticCacheConfig:
+    cache: SemanticCacheManager = request.app.state.semantic_cache
+    cache.config = payload
+    return cache.config
+
+
+@admin_router.post(
+    "/cache/calibrate", response_model=CalibrationReport, dependencies=[Depends(require_admin)]
+)
+async def calibrate_cache(
+    request: Request,
+    auto_apply: bool = False,
+) -> CalibrationReport:
+    cache: SemanticCacheManager = request.app.state.semantic_cache
+    return await cache.run_calibration(auto_apply=auto_apply)
+
+
+@admin_router.post("/cache/approve", dependencies=[Depends(require_admin)])
+async def approve_cache_threshold(request: Request) -> dict[str, object]:
+    cache: SemanticCacheManager = request.app.state.semantic_cache
+    applied = cache.approve_recommended_threshold()
+    return {
+        "applied": applied is not None,
+        "similarity_threshold": cache.config.similarity_threshold,
+    }
 
 
 @dev_auth_router.post("/token")

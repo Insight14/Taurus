@@ -19,6 +19,7 @@ from app.core.fair_queue import FairQueueCoordinator
 from app.core.provider_gate import ProviderGate
 from app.core.rate_limiter import RateLimitResult, SlidingWindowLogLimiter
 from app.core.security import extract_client_ip, openai_error_response
+from app.core.semantic_cache import CacheLookupResult, SemanticCacheManager
 from app.core.telemetry import (
     CacheDecision,
     DecisionType,
@@ -137,6 +138,7 @@ async def chat_completions(request: Request) -> Response:
     fair_queue: FairQueueCoordinator = request.app.state.fair_queue
     provider_gate: ProviderGate = request.app.state.provider_gate
     agent_guard: AgentRunGuard = request.app.state.agent_guard
+    semantic_cache: SemanticCacheManager = request.app.state.semantic_cache
     pricing_table: PricingTable = request.app.state.pricing_table
     upstream_client: httpx.AsyncClient = request.app.state.upstream_client
     telemetry: TelemetryPublisher | None = getattr(request.app.state, "telemetry", None)
@@ -440,6 +442,58 @@ async def chat_completions(request: Request) -> Response:
                 },
             )
 
+    # 6. Semantic cache lookup (only if eligible)
+    bypass_cache = request.headers.get("x-taurus-cache", "").lower() == "bypass"
+    cache_lookup: CacheLookupResult = await semantic_cache.lookup(
+        tenant_id=caller.subject,
+        model=model,
+        body=body,
+        bypass_header=bypass_cache,
+    )
+    if not cache_lookup.eligible:
+        if semantic_cache.config.enabled or bypass_cache:
+            taurus_headers["X-Taurus-Cache"] = "BYPASS"
+            cache_header = "BYPASS"
+    elif cache_lookup.hit and cache_lookup.response_json is not None:
+        latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
+        taurus_headers["X-Taurus-Cache"] = "HIT"
+        taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+        semantic_cache.maybe_schedule_shadow_eval(
+            tenant_id=caller.subject,
+            model=model,
+            similarity=cache_lookup.similarity,
+            cached_response=cache_lookup.response_json,
+            body=body,
+            provider=provider,
+            upstream_client=upstream_client,
+            req_id=request_id,
+        )
+        if telemetry is not None:
+            telemetry.publish(
+                TelemetryEvent(
+                    timestamp=utc_iso_now(),
+                    request_id=request_id,
+                    run_id=run_id,
+                    client_ip=client_ip,
+                    subject=caller.subject,
+                    tier=tier_cfg.name,
+                    provider=provider.name,
+                    model=model,
+                    method="POST",
+                    path="/v1/chat/completions",
+                    status_code=200,
+                    decision="CACHE_HIT",
+                    cache="HIT",
+                    gateway_latency_ms=round(latency_ms, 3),
+                    total_latency_ms=round(latency_ms, 3),
+                )
+            )
+        return JSONResponse(
+            status_code=200,
+            content=cache_lookup.response_json,
+            headers=taurus_headers,
+        )
+
     # 7. Budget RESERVE (fail-closed if Redis budget state unavailable)
     effective_budget_limit = (
         caller.budget_limit if caller.budget_limit is not None else tier_cfg.default_budget_limit
@@ -657,4 +711,7 @@ async def chat_completions(request: Request) -> Response:
         telemetry_ctx=telemetry_ctx,
         provider_gate=provider_gate,
         gate_request_id=request_id,
+        cache_manager=semantic_cache,
+        cache_lookup=cache_lookup,
+        cache_tenant_id=caller.subject,
     )

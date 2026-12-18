@@ -68,7 +68,10 @@ async def gateway_client(
     await init_db(engine, sf)
     async with sf() as session:
         await session.execute(
-            text("TRUNCATE TABLE virtual_keys, ip_bans, audit_logs RESTART IDENTITY")
+            text(
+                "TRUNCATE TABLE virtual_keys, ip_bans, audit_logs, "
+                "semantic_cache_entries, cache_shadow_samples RESTART IDENTITY"
+            )
         )
         await session.execute(text("DELETE FROM tiers"))
         await session.commit()

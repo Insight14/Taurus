@@ -20,6 +20,7 @@ from app.core.agent_guard import AgentRunGuard
 from app.core.budget import StreamBudgetContext, compute_incremental_delta_amount
 from app.core.provider_gate import ProviderGate
 from app.core.security import openai_error_response
+from app.core.semantic_cache import CacheLookupResult, SemanticCacheManager
 from app.core.telemetry import (
     CacheDecision,
     DecisionType,
@@ -384,6 +385,9 @@ async def forward_upstream(
     telemetry_ctx: RequestTelemetryContext | None = None,
     provider_gate: ProviderGate | None = None,
     gate_request_id: str | None = None,
+    cache_manager: SemanticCacheManager | None = None,
+    cache_lookup: CacheLookupResult | None = None,
+    cache_tenant_id: str = "",
 ) -> Response:
     """Forward request to upstream LLM, streaming without buffering on SSE."""
     provider_name = provider.name if provider is not None else "openai"
@@ -477,6 +481,21 @@ async def forward_upstream(
                             emitted_out = estimate_delta_tokens(fallback_text, requested_model)
                             if budget_ctx is not None:
                                 budget_ctx.emitted_output_tokens = emitted_out
+                    if (
+                        cache_manager is not None
+                        and cache_lookup is not None
+                        and cache_lookup.eligible
+                        and cache_lookup.embedding is not None
+                    ):
+                        with suppress(Exception):
+                            await cache_manager.store(
+                                tenant_id=cache_tenant_id,
+                                model=requested_model,
+                                namespace=cache_lookup.namespace,
+                                prompt_text=cache_lookup.prompt_text,
+                                embedding=cache_lookup.embedding,
+                                response_json=body_json,
+                            )
                 else:
                     block_reason = f"upstream_status_{resp.status_code}"
                 return JSONResponse(
