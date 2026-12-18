@@ -52,9 +52,7 @@ class BudgetBucketState:
     limit: int
     spent: int = 0
     reserved: int = 0
-    reservations: dict[str, tuple[int, int]] = field(
-        default_factory=dict
-    )  # req_id -> (amt, exp)
+    reservations: dict[str, tuple[int, int]] = field(default_factory=dict)  # req_id -> (amt, exp)
     settled: set[str] = field(default_factory=set)
 
 
@@ -160,9 +158,7 @@ def evaluate_budget_reconcile(
 
 def resolve_effective_tier(policy: PolicyConfig, tier_name: str) -> TierPolicy:
     return (
-        policy.tiers.get(tier_name)
-        or policy.tiers.get("anonymous")
-        or TierPolicy(name=tier_name)
+        policy.tiers.get(tier_name) or policy.tiers.get("anonymous") or TierPolicy(name=tier_name)
     )
 
 
@@ -278,10 +274,7 @@ def decide(
                 ),
                 state,
             )
-        if (
-            lb.max_run_tokens > 0
-            and run_state.tokens + ctx.input_tokens > lb.max_run_tokens
-        ):
+        if lb.max_run_tokens > 0 and run_state.tokens + ctx.input_tokens > lb.max_run_tokens:
             return (
                 PolicyDecision(
                     outcome="RUN_BUDGET_DENIED",
@@ -294,8 +287,7 @@ def decide(
             )
         if (
             lb.max_run_usd_micro > 0
-            and run_state.cost_usd_micro + ctx.actual_cost_usd_micro
-            > lb.max_run_usd_micro
+            and run_state.cost_usd_micro + ctx.actual_cost_usd_micro > lb.max_run_usd_micro
         ):
             return (
                 PolicyDecision(
@@ -307,10 +299,7 @@ def decide(
                 ),
                 state,
             )
-        if (
-            lb.max_run_duration_ms > 0
-            and (now_ms - run_state.started_ms) > lb.max_run_duration_ms
-        ):
+        if lb.max_run_duration_ms > 0 and (now_ms - run_state.started_ms) > lb.max_run_duration_ms:
             return (
                 PolicyDecision(
                     outcome="RUN_BUDGET_DENIED",
@@ -341,9 +330,7 @@ def decide(
                 )
 
     # 5. Semantic cache lookup
-    cache_decision: Literal["HIT", "MISS", "BYPASS"] = (
-        "BYPASS" if ctx.bypass_cache else "MISS"
-    )
+    cache_decision: Literal["HIT", "MISS", "BYPASS"] = "BYPASS" if ctx.bypass_cache else "MISS"
     if (
         policy.cache.enabled
         and not ctx.bypass_cache
@@ -370,9 +357,7 @@ def decide(
     )
     budget_rem: int | None = None
     if eff_limit is not None:
-        bucket = state.budgets.setdefault(
-            ctx.subject, BudgetBucketState(limit=eff_limit)
-        )
+        bucket = state.budgets.setdefault(ctx.subject, BudgetBucketState(limit=eff_limit))
         bucket.limit = eff_limit
         ok, rem = evaluate_budget_reserve(
             bucket,

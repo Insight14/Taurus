@@ -59,9 +59,7 @@ async def test_virtual_key_lifecycle_and_revocation(
     assert forbidden_model.json()["error"]["code"] == "model_not_allowed"
 
     # Revoke key -> immediate 401
-    rev_resp = await gateway_client.delete(
-        f"/admin/keys/{key_id}", headers=ADMIN_HEADERS
-    )
+    rev_resp = await gateway_client.delete(f"/admin/keys/{key_id}", headers=ADMIN_HEADERS)
     assert rev_resp.status_code == 200
     assert rev_resp.json()["revoked"] is True
 
@@ -183,9 +181,7 @@ async def test_ip_ban_and_xff_spoof_protection(
     assert blocked.json()["error"]["code"] == "ip_blocked"
 
     # Unban -> allowed
-    unban = await gateway_client.delete(
-        "/admin/bans/198.51.100.99", headers=ADMIN_HEADERS
-    )
+    unban = await gateway_client.delete("/admin/bans/198.51.100.99", headers=ADMIN_HEADERS)
     assert unban.status_code == 200
     ok = await gateway_client.post(
         "/v1/chat/completions",
@@ -240,11 +236,7 @@ async def test_anthropic_adapter_non_streaming_and_streaming(
 
     assert lines[-1] == "data: [DONE]"
     chunks = [json.loads(line[6:]) for line in lines[:-1]]
-    deltas = [
-        c
-        for c in chunks
-        if c.get("choices") and c["choices"][0]["delta"].get("content")
-    ]
+    deltas = [c for c in chunks if c.get("choices") and c["choices"][0]["delta"].get("content")]
     assert len(deltas) == 5
     usage_chunks = [c for c in chunks if "usage" in c]
     assert usage_chunks[0]["usage"]["completion_tokens"] == 5

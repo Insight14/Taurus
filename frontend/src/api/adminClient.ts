@@ -122,4 +122,26 @@ export class AdminClient {
       body: JSON.stringify(payload),
     });
   }
+
+  getQueueStats(): Promise<{
+    jains_fairness_index: number;
+    queue_wait_p50_ms: number;
+    queue_wait_p95_ms: number;
+    per_tier: Record<
+      string,
+      { weight: number; queue_depth: number; admitted: number; shed: number }
+    >;
+    provider_gates: Record<
+      string,
+      {
+        rpm_limit: number;
+        tpm_limit: number;
+        max_concurrency: number;
+        aimd_pct: number;
+        active_concurrency: number;
+      }
+    >;
+  }> {
+    return this.request("/admin/queue-stats");
+  }
 }

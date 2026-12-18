@@ -13,6 +13,8 @@ from redis.exceptions import RedisError
 from app.config import Settings
 from app.core.auth import AuthError, AuthResolver
 from app.core.budget import BudgetManager, StreamBudgetContext
+from app.core.fair_queue import FairQueueCoordinator
+from app.core.provider_gate import ProviderGate
 from app.core.rate_limiter import RateLimitResult, SlidingWindowLogLimiter
 from app.core.security import extract_client_ip, openai_error_response
 from app.core.telemetry import (
@@ -34,7 +36,11 @@ from app.policy.models import TierPolicy
 from app.providers.anthropic import AnthropicProvider
 from app.providers.base import Provider
 from app.providers.openai_compat import OpenAICompatProvider
-from app.proxy.forwarder import RequestTelemetryContext, forward_upstream
+from app.proxy.forwarder import (
+    RequestTelemetryContext,
+    _shielded_settle,
+    forward_upstream,
+)
 
 router = APIRouter()
 
@@ -125,15 +131,15 @@ async def chat_completions(request: Request) -> Response:
     auth_resolver: AuthResolver = request.app.state.auth_resolver
     limiter: SlidingWindowLogLimiter = request.app.state.rate_limiter
     budget_manager: BudgetManager = request.app.state.budget_manager
+    fair_queue: FairQueueCoordinator = request.app.state.fair_queue
+    provider_gate: ProviderGate = request.app.state.provider_gate
     pricing_table: PricingTable = request.app.state.pricing_table
     upstream_client: httpx.AsyncClient = request.app.state.upstream_client
     telemetry: TelemetryPublisher | None = getattr(request.app.state, "telemetry", None)
 
     run_id = request.headers.get("x-taurus-run-id")
     cache_header: CacheDecision = (
-        "BYPASS"
-        if request.headers.get("x-taurus-cache", "").lower() == "bypass"
-        else "MISS"
+        "BYPASS" if request.headers.get("x-taurus-cache", "").lower() == "bypass" else "MISS"
     )
     client_ip = extract_client_ip(request, settings.trusted_proxies)
 
@@ -365,9 +371,7 @@ async def chat_completions(request: Request) -> Response:
 
     # 7. Budget RESERVE (fail-closed if Redis budget state unavailable)
     effective_budget_limit = (
-        caller.budget_limit
-        if caller.budget_limit is not None
-        else tier_cfg.default_budget_limit
+        caller.budget_limit if caller.budget_limit is not None else tier_cfg.default_budget_limit
     )
     effective_budget_unit = caller.budget_unit or tier_cfg.default_budget_unit
     effective_period = caller.budget_period
@@ -407,9 +411,7 @@ async def chat_completions(request: Request) -> Response:
 
         try:
             period_id = await budget_manager.current_period_id(effective_period)
-            await budget_manager.ensure_limit(
-                caller.subject, period_id, effective_budget_limit
-            )
+            await budget_manager.ensure_limit(caller.subject, period_id, effective_budget_limit)
             resv = await budget_manager.reserve(
                 subject=caller.subject,
                 period_id=period_id,
@@ -493,6 +495,53 @@ async def chat_completions(request: Request) -> Response:
             remaining_after_reserve=resv.remaining,
         )
 
+    # 8. Provider admission (WFQ + Redis provider capacity gate)
+    est_total_tokens = raw_in + (
+        budget_ctx.max_output_tokens if budget_ctx else settings.default_max_output_tokens
+    )
+    queue_wait_ms = 0.0
+    try:
+        adm = await fair_queue.admit(
+            provider=provider.name,
+            tier=tier_cfg.name,
+            subject=caller.subject,
+            req_id=request_id,
+            weight=tier_cfg.queue_weight,
+            max_queue_wait_ms=tier_cfg.max_queue_wait_ms,
+            tokens_est=est_total_tokens,
+        )
+        queue_wait_ms = adm.queue_wait_ms
+    except RedisError:
+        adm = None
+
+    if adm is not None and not adm.admitted:
+        await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
+        latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
+        taurus_headers["Retry-After"] = str(max(1, adm.retry_after_s))
+        taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+        _publish_rejection(
+            telemetry,
+            request_id=request_id,
+            run_id=run_id,
+            client_ip=client_ip,
+            subject=caller.subject,
+            tier=tier_cfg.name,
+            provider=provider.name,
+            model=model,
+            status_code=503,
+            decision="QUEUE_SHED",
+            block_reason="queue_timeout",
+            cache=cache_header,
+            latency_ms=latency_ms,
+        )
+        return openai_error_response(
+            503,
+            f"Provider queue saturated; shed after {adm.queue_wait_ms:.1f}ms",
+            "queue_timeout",
+            error_type="server_error",
+            headers=taurus_headers,
+        )
+
     stream = bool(body.get("stream", False))
     upstream_req = provider.build_request(
         body=body,
@@ -517,6 +566,7 @@ async def chat_completions(request: Request) -> Response:
             gateway_start_ns=start_ns,
             raw_input_tokens=raw_in,
             reserved_tokens=reserved_tokens_for_telemetry,
+            queue_wait_ms=queue_wait_ms,
         )
         if telemetry is not None
         else None
@@ -533,4 +583,6 @@ async def chat_completions(request: Request) -> Response:
         requested_model=model,
         budget_ctx=budget_ctx,
         telemetry_ctx=telemetry_ctx,
+        provider_gate=provider_gate,
+        gate_request_id=request_id,
     )

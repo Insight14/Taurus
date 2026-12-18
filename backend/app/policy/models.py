@@ -53,9 +53,7 @@ class CachePolicy:
 class PolicyConfig:
     name: str
     tiers: dict[str, TierPolicy] = field(default_factory=dict)
-    provider_capacity: ProviderCapacityPolicy = field(
-        default_factory=ProviderCapacityPolicy
-    )
+    provider_capacity: ProviderCapacityPolicy = field(default_factory=ProviderCapacityPolicy)
     loop_breaker: LoopBreakerPolicy = field(default_factory=LoopBreakerPolicy)
     cache: CachePolicy = field(default_factory=CachePolicy)
     default_max_output_tokens: int = 1024
@@ -71,9 +69,7 @@ class PolicyConfig:
                 window_ms=int(t_raw.get("window_ms", 60_000)),
                 budget_unit=str(t_raw.get("budget_unit", "usd_micro")),
                 budget_limit=(
-                    int(t_raw["budget_limit"])
-                    if t_raw.get("budget_limit") is not None
-                    else None
+                    int(t_raw["budget_limit"]) if t_raw.get("budget_limit") is not None else None
                 ),
                 allowed_models=tuple(t_raw.get("allowed_models") or ()),
                 queue_weight=int(t_raw.get("queue_weight", 1)),

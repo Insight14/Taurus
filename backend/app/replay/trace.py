@@ -77,9 +77,7 @@ def parse_trace_jsonl(text: str) -> list[TraceRecord]:
 class TraceRecorder:
     """Bounded async JSONL trace recorder (never blocks the gateway request path)."""
 
-    def __init__(
-        self, path: Path | str, *, enabled: bool = False, max_queue: int = 4096
-    ) -> None:
+    def __init__(self, path: Path | str, *, enabled: bool = False, max_queue: int = 4096) -> None:
         self._path = Path(path)
         self._enabled = enabled
         self._queue: asyncio.Queue[str] = asyncio.Queue(maxsize=max_queue)

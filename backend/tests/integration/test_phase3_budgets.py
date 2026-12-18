@@ -76,9 +76,7 @@ async def test_worst_case_reserve_stream_reconcile_refunds_difference(
     )
     assert resp.status_code == 200
 
-    snap = (
-        await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)
-    ).json()
+    snap = (await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)).json()
     assert snap["reserved"] == 0
     assert snap["spent"] < 100  # much less than worst-case 500+ reserved
     assert snap["remaining"] == 2000 - snap["spent"]
@@ -99,9 +97,7 @@ async def test_incremental_mode_extends_and_cuts_off_mid_stream(
     # Wait: initial reserve is input_est + min(max_out, 256).
     # Let's lower settings.incremental_chunk_tokens on app.state to 8 for a crisp multi-chunk test!
     app = gateway_client._transport.app  # type: ignore[attr-defined]
-    app.state.settings = app.state.settings.model_copy(
-        update={"incremental_chunk_tokens": 8}
-    )
+    app.state.settings = app.state.settings.model_copy(update={"incremental_chunk_tokens": 8})
 
     key_resp = await gateway_client.post(
         "/admin/keys",
@@ -147,9 +143,7 @@ async def test_incremental_mode_extends_and_cuts_off_mid_stream(
     assert len(err_events) == 1
     assert err_events[0]["error"]["code"] == "stream_terminated_budget"
 
-    snap = (
-        await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)
-    ).json()
+    snap = (await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)).json()
     assert snap["reserved"] == 0
     assert snap["spent"] <= 35 + 16  # bounded overshoot
 
@@ -172,9 +166,7 @@ async def test_admin_zero_budget_mid_stream_terminates_stream(
             anthropic_base_url=mock_url,
         )
         gw_app = create_app(settings=settings)
-        async with _run_uvicorn(
-            gw_app, gw_port
-        ) as gw_url, httpx.AsyncClient() as client:
+        async with _run_uvicorn(gw_app, gw_port) as gw_url, httpx.AsyncClient() as client:
             key_resp = await client.post(
                 f"{gw_url}/admin/keys",
                 headers=ADMIN_HEADERS,
@@ -230,9 +222,7 @@ async def test_admin_zero_budget_mid_stream_terminates_stream(
             assert len(err_events) == 1
             assert err_events[0]["error"]["code"] == "stream_terminated_budget"
             snap = (
-                await client.get(
-                    f"{gw_url}/admin/budgets/{key_id}", headers=ADMIN_HEADERS
-                )
+                await client.get(f"{gw_url}/admin/budgets/{key_id}", headers=ADMIN_HEADERS)
             ).json()
             assert snap["reserved"] == 0
 
@@ -287,9 +277,7 @@ async def test_concurrent_streams_bounded_overshoot_i3(
     assert 200 in statuses
     assert 402 in statuses
 
-    snap = (
-        await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)
-    ).json()
+    snap = (await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)).json()
     assert snap["reserved"] == 0
     overshoot = max(0, snap["spent"] - budget_limit)
     # In worst_case mode, overshoot E should be 0 (or bounded <= small estimation delta)

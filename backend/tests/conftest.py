@@ -53,9 +53,7 @@ async def redis_client(test_redis_url: str) -> AsyncIterator[Redis]:
 @pytest_asyncio.fixture
 async def mock_llm_client() -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=mock_llm_app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://mock-llm:8001"
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://mock-llm:8001") as client:
         yield client
 
 

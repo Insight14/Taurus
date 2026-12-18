@@ -81,19 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="taurus", description="Taurus Shield CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    replay_p = sub.add_parser(
-        "replay", help="Simulate baseline vs candidate policy on a trace"
-    )
+    replay_p = sub.add_parser("replay", help="Simulate baseline vs candidate policy on a trace")
     replay_p.add_argument("--trace", required=True, help="Path to JSONL trace file")
-    replay_p.add_argument(
-        "--baseline", required=True, help="Path to baseline policy YAML"
-    )
-    replay_p.add_argument(
-        "--candidate", required=True, help="Path to candidate policy YAML"
-    )
-    replay_p.add_argument(
-        "--pricing", default=str(REPO_ROOT / "config" / "pricing.yaml")
-    )
+    replay_p.add_argument("--baseline", required=True, help="Path to baseline policy YAML")
+    replay_p.add_argument("--candidate", required=True, help="Path to candidate policy YAML")
+    replay_p.add_argument("--pricing", default=str(REPO_ROOT / "config" / "pricing.yaml"))
     replay_p.add_argument("--seed", type=int, default=42)
     replay_p.add_argument("--out", help="Output report JSON path")
     replay_p.set_defaults(func=cmd_replay)

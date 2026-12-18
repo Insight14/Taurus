@@ -19,6 +19,8 @@ from app.config import Settings, get_settings
 from app.core.auth import AuthResolver
 from app.core.budget import BudgetManager
 from app.core.db import create_db_engine, create_session_factory, init_db
+from app.core.fair_queue import FairQueueCoordinator
+from app.core.provider_gate import ProviderGate
 from app.core.rate_limiter import SlidingWindowLogLimiter
 from app.core.redis_client import (
     LuaScriptRegistry,
@@ -76,9 +78,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     broadcaster = TelemetryBroadcaster(redis_url=settings.redis_url)
     broadcaster.start()
 
-    custom_upstream: httpx.AsyncClient | None = getattr(
-        app.state, "custom_upstream_client", None
-    )
+    custom_upstream: httpx.AsyncClient | None = getattr(app.state, "custom_upstream_client", None)
     if custom_upstream is not None:
         upstream_client = custom_upstream
         owns_upstream = False
@@ -95,6 +95,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         upstream_client = httpx.AsyncClient(timeout=timeout, limits=limits)
         owns_upstream = True
 
+    budget_manager = BudgetManager(redis_client, lua_registry)
+    provider_gate = ProviderGate(redis_client, lua_registry)
+    fair_queue = FairQueueCoordinator(provider_gate)
+
     app.state.redis_pool = pool
     app.state.redis = redis_client
     app.state.lua = lua_registry
@@ -102,7 +106,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.session_factory = session_factory
     app.state.auth_resolver = auth_resolver
     app.state.rate_limiter = SlidingWindowLogLimiter(lua_registry)
-    app.state.budget_manager = BudgetManager(redis_client, lua_registry)
+    app.state.budget_manager = budget_manager
+    app.state.provider_gate = provider_gate
+    app.state.fair_queue = fair_queue
     app.state.pricing_table = PricingTable.from_yaml(settings.pricing_path)
     app.state.telemetry = telemetry
     app.state.trace_recorder = trace_recorder
@@ -113,6 +119,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await fair_queue.stop()
         await broadcaster.stop()
         await telemetry.stop()
         await trace_recorder.stop()

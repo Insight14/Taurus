@@ -108,9 +108,7 @@ async def test_telemetry_websocket_receives_live_events(
                     decisions = {ev["decision"] for ev in received}
                     assert "ALLOWED" in decisions
                     assert "RATE_LIMITED" in decisions
-                    allowed_ev = next(
-                        ev for ev in received if ev["decision"] == "ALLOWED"
-                    )
+                    allowed_ev = next(ev for ev in received if ev["decision"] == "ALLOWED")
                     assert allowed_ev["output_tokens"] == 6
                     assert int(str(allowed_ev["cost_usd_micro"])) > 0
 
@@ -118,9 +116,7 @@ async def test_telemetry_websocket_receives_live_events(
                     assert metrics.status_code == 200
                     assert "taurus_requests_total" in metrics.text
 
-                    budgets = await client.get(
-                        f"{gw_url}/admin/budgets", headers=ADMIN_HEADERS
-                    )
+                    budgets = await client.get(f"{gw_url}/admin/budgets", headers=ADMIN_HEADERS)
                     assert budgets.status_code == 200
                     assert len(budgets.json()) >= 1
 

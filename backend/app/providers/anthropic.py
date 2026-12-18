@@ -79,9 +79,7 @@ class AnthropicProvider:
         if inp is None or out is None:
             return None
         cached = int(usage.get("cache_read_input_tokens", 0))
-        return UsageInfo(
-            input_tokens=int(inp), output_tokens=int(out), cached_input_tokens=cached
-        )
+        return UsageInfo(input_tokens=int(inp), output_tokens=int(out), cached_input_tokens=cached)
 
     def extract_usage_from_sse_event(self, data: dict[str, Any]) -> UsageInfo | None:
         ev_type = data.get("type")
@@ -103,9 +101,7 @@ class AnthropicProvider:
                 )
         return None
 
-    def translate_json_to_openai(
-        self, payload: dict[str, Any], model: str
-    ) -> dict[str, Any]:
+    def translate_json_to_openai(self, payload: dict[str, Any], model: str) -> dict[str, Any]:
         """Convert an Anthropic Messages JSON response into an OpenAI chat.completion object."""
         blocks = payload.get("content") or []
         text = "".join(
@@ -161,9 +157,7 @@ class AnthropicProvider:
                     "object": "chat.completion.chunk",
                     "created": created,
                     "model": model,
-                    "choices": [
-                        {"index": 0, "delta": {"content": text}, "finish_reason": None}
-                    ],
+                    "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}],
                 }
                 out_chunks.append(f"data: {json.dumps(chunk)}\n\n".encode())
         elif ev_type == "message_delta":

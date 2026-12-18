@@ -67,9 +67,7 @@ class OpenAICompatProvider:
         if prompt_tokens is None or completion_tokens is None:
             return None
         details = usage.get("prompt_tokens_details") or {}
-        cached = (
-            int(details.get("cached_tokens", 0)) if isinstance(details, dict) else 0
-        )
+        cached = int(details.get("cached_tokens", 0)) if isinstance(details, dict) else 0
         return UsageInfo(
             input_tokens=int(prompt_tokens),
             output_tokens=int(completion_tokens),
