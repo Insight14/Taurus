@@ -61,6 +61,7 @@ async def mock_llm_client() -> AsyncIterator[httpx.AsyncClient]:
 async def gateway_client(
     test_redis_url: str,
     test_database_url: str,
+    redis_client: Redis,
 ) -> AsyncIterator[httpx.AsyncClient]:
     settings = Settings(
         env="dev",
@@ -69,10 +70,16 @@ async def gateway_client(
         openai_base_url="http://mock-llm:8001",
         anthropic_base_url="http://mock-llm:8001",
     )
-    app = create_app(settings=settings)
-    async with lifespan(app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://gateway:8000"
-        ) as client:
-            yield client
+    upstream_transport = httpx.ASGITransport(app=mock_llm_app)
+    async with httpx.AsyncClient(
+        transport=upstream_transport,
+        base_url="http://mock-llm:8001",
+    ) as upstream:
+        app = create_app(settings=settings, upstream_client=upstream)
+        async with lifespan(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url="http://gateway:8000",
+            ) as client:
+                yield client

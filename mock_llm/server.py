@@ -58,6 +58,11 @@ class MockRateLimiter:
 
 app = FastAPI(title="Taurus Mock LLM", version="0.1.0")
 _limiter = MockRateLimiter(rps_limit=int(os.environ.get("MOCK_RPS_LIMIT", "0")))
+_stats: dict[str, int] = {
+    "active_streams": 0,
+    "completed_streams": 0,
+    "cancelled_streams": 0,
+}
 
 
 def _parse_int(val: str | None, default: int) -> int:
@@ -153,6 +158,19 @@ async def set_config(cfg: RateLimitConfig) -> dict[str, int]:
     return {"rps_limit": _limiter.rps_limit}
 
 
+@app.get("/admin/stats")
+async def get_stats() -> dict[str, int]:
+    return dict(_stats)
+
+
+@app.post("/admin/stats/reset")
+async def reset_stats() -> dict[str, int]:
+    _stats["active_streams"] = 0
+    _stats["completed_streams"] = 0
+    _stats["cancelled_streams"] = 0
+    return dict(_stats)
+
+
 @app.post("/v1/chat/completions")
 async def openai_chat_completions(request: Request) -> Response:
     allowed, remaining = await _limiter.allow()
@@ -221,49 +239,60 @@ async def openai_chat_completions(request: Request) -> Response:
 
     async def event_stream() -> AsyncIterator[bytes]:
         emitted = 0
-        for idx, tok in enumerate(tokens):
-            if (
-                behavior.disconnect_after is not None
-                and idx >= behavior.disconnect_after
-            ):
-                raise ConnectionResetError("Simulated mid-stream upstream disconnect")
-            if behavior.delay_ms > 0:
-                await asyncio.sleep(behavior.delay_ms / 1000.0)
-            chunk = {
-                "id": req_id,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": model,
-                "choices": [
-                    {"index": 0, "delta": {"content": tok}, "finish_reason": None}
-                ],
-            }
-            emitted += 1
-            yield f"data: {json.dumps(chunk)}\n\n".encode("utf-8")
-
-        final_chunk = {
-            "id": req_id,
-            "object": "chat.completion.chunk",
-            "created": created,
-            "model": model,
-            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        }
-        yield f"data: {json.dumps(final_chunk)}\n\n".encode("utf-8")
-
-        if include_usage:
-            usage = _compute_usage(behavior, body, emitted)
-            if usage is not None:
-                usage_chunk = {
+        completed = False
+        _stats["active_streams"] += 1
+        try:
+            for idx, tok in enumerate(tokens):
+                if (
+                    behavior.disconnect_after is not None
+                    and idx >= behavior.disconnect_after
+                ):
+                    raise ConnectionResetError(
+                        "Simulated mid-stream upstream disconnect"
+                    )
+                if behavior.delay_ms > 0:
+                    await asyncio.sleep(behavior.delay_ms / 1000.0)
+                chunk = {
                     "id": req_id,
                     "object": "chat.completion.chunk",
                     "created": created,
                     "model": model,
-                    "choices": [],
-                    "usage": usage,
+                    "choices": [
+                        {"index": 0, "delta": {"content": tok}, "finish_reason": None}
+                    ],
                 }
-                yield f"data: {json.dumps(usage_chunk)}\n\n".encode("utf-8")
+                emitted += 1
+                yield f"data: {json.dumps(chunk)}\n\n".encode("utf-8")
 
-        yield b"data: [DONE]\n\n"
+            final_chunk = {
+                "id": req_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            }
+            yield f"data: {json.dumps(final_chunk)}\n\n".encode("utf-8")
+
+            if include_usage:
+                usage = _compute_usage(behavior, body, emitted)
+                if usage is not None:
+                    usage_chunk = {
+                        "id": req_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model,
+                        "choices": [],
+                        "usage": usage,
+                    }
+                    yield f"data: {json.dumps(usage_chunk)}\n\n".encode("utf-8")
+
+            yield b"data: [DONE]\n\n"
+            completed = True
+            _stats["completed_streams"] += 1
+        finally:
+            _stats["active_streams"] -= 1
+            if not completed:
+                _stats["cancelled_streams"] += 1
 
     return StreamingResponse(
         event_stream(),

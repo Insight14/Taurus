@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
+import httpx
 from fastapi import FastAPI, status
 from fastapi.responses import JSONResponse
 from redis.asyncio import ConnectionPool, Redis
 
+from app.api.chat_routes import router as chat_router
 from app.config import Settings, get_settings
+from app.core.rate_limiter import SlidingWindowLogLimiter
 from app.core.redis_client import (
     LuaScriptRegistry,
     create_redis_client,
@@ -19,7 +22,7 @@ from app.core.redis_client import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Initialize shared Redis pool and preload Lua scripts on boot."""
+    """Initialize shared Redis pool, Lua scripts, rate limiter, and upstream HTTP pool."""
     settings: Settings = getattr(app.state, "settings", None) or get_settings()
     app.state.settings = settings
 
@@ -32,21 +35,47 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     redis_client: Redis = create_redis_client(pool)
     lua_registry = LuaScriptRegistry(redis_client)
     with suppress(Exception):
-        # Allow boot in degraded mode so failure-policy paths can still run in later phases.
         await lua_registry.load_all()
+
+    custom_upstream: httpx.AsyncClient | None = getattr(
+        app.state, "custom_upstream_client", None
+    )
+    if custom_upstream is not None:
+        upstream_client = custom_upstream
+        owns_upstream = False
+    else:
+        timeout = httpx.Timeout(
+            timeout=settings.upstream_total_timeout_s,
+            connect=settings.upstream_connect_timeout_s,
+            read=settings.upstream_read_timeout_s,
+        )
+        limits = httpx.Limits(
+            max_connections=settings.upstream_max_connections,
+            max_keepalive_connections=settings.upstream_max_connections,
+        )
+        upstream_client = httpx.AsyncClient(timeout=timeout, limits=limits)
+        owns_upstream = True
 
     app.state.redis_pool = pool
     app.state.redis = redis_client
     app.state.lua = lua_registry
+    app.state.rate_limiter = SlidingWindowLogLimiter(lua_registry)
+    app.state.upstream_client = upstream_client
 
     try:
         yield
     finally:
+        if owns_upstream:
+            await upstream_client.aclose()
         await redis_client.aclose()
         await pool.aclose()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    upstream_client: httpx.AsyncClient | None = None,
+) -> FastAPI:
     """Construct the Taurus Shield FastAPI application."""
     app = FastAPI(
         title="Taurus Shield",
@@ -56,6 +85,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     if settings is not None:
         app.state.settings = settings
+    if upstream_client is not None:
+        app.state.custom_upstream_client = upstream_client
+
+    app.include_router(chat_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
