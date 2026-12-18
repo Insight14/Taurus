@@ -2,6 +2,8 @@
 
 > *Taurus Shield is an LLM gateway with provable spend guarantees and policy backtesting.*
 
+![Taurus Shield - LLM spend under control](docs/assets/Taurus_Shield_Budget_Under_Control.png)
+
 Taurus Shield is a self-hosted, OpenAI-compatible reverse proxy (`POST /v1/chat/completions`) backed by atomic Redis Lua scripts, PostgreSQL + pgvector, and a React Command Center. It focuses on five verifiable guarantees rather than commodity gateway bloat:
 
 1. **Hard Spend Guarantees (Reserve → Stream → Reconcile):** atomic Redis Lua reservations using integer micro-USD (never floats), mid-stream token metering, incremental extension or worst-case reservation, automatic mid-stream cutoff (`stream_terminated_budget`), and `asyncio.shield` + AnyIO-shielded reconciliation in `finally`.
