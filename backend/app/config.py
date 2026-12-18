@@ -9,7 +9,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Runtime settings loaded from environment variables and optional .env file."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
 
     env: str = "dev"
     gateway_host: str = "0.0.0.0"
@@ -23,7 +25,9 @@ class Settings(BaseSettings):
     redis_socket_connect_timeout_s: float = 2.0
 
     # PostgreSQL
-    database_url: str = "postgresql+asyncpg://taurus:taurus@localhost:5432/taurus_shield"
+    database_url: str = (
+        "postgresql+asyncpg://taurus:taurus@localhost:5432/taurus_shield"
+    )
 
     # Upstream providers
     openai_base_url: str = "http://localhost:8001"

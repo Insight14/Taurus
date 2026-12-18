@@ -66,7 +66,9 @@ class FairQueueCoordinator:
     def _ensure_dispatcher(self, provider: str) -> None:
         t = self._dispatch_tasks.get(provider)
         if t is None or t.done():
-            self._dispatch_tasks[provider] = asyncio.create_task(self._dispatch_loop(provider))
+            self._dispatch_tasks[provider] = asyncio.create_task(
+                self._dispatch_loop(provider)
+            )
 
     async def _dispatch_loop(self, provider: str) -> None:
         while True:

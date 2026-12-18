@@ -79,7 +79,9 @@ async def test_chaos_missing_and_wrong_usage_conservative_settlement(
         async for _ in resp.aiter_lines():
             pass
 
-    snap1 = (await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)).json()
+    snap1 = (
+        await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)
+    ).json()
     assert snap1["reserved"] == 0
     assert snap1["spent"] >= 12
 
@@ -104,7 +106,9 @@ async def test_chaos_missing_and_wrong_usage_conservative_settlement(
         async for _ in resp.aiter_lines():
             pass
 
-    snap2 = (await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)).json()
+    snap2 = (
+        await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)
+    ).json()
     assert snap2["reserved"] == 0
     assert snap2["spent"] - prev_spent >= 16
 
@@ -127,7 +131,9 @@ async def test_chaos_upstream_disconnect_mid_stream_reconciles_cleanly(
             anthropic_base_url=mock_url,
         )
         gw_app = create_app(settings=settings)
-        async with _run_uvicorn(gw_app, gw_port) as gw_url, httpx.AsyncClient() as client:
+        async with _run_uvicorn(
+            gw_app, gw_port
+        ) as gw_url, httpx.AsyncClient() as client:
             key_resp = await client.post(
                 f"{gw_url}/admin/keys",
                 headers=ADMIN_HEADERS,
@@ -165,7 +171,9 @@ async def test_chaos_upstream_disconnect_mid_stream_reconciles_cleanly(
                 pass
 
             snap = (
-                await client.get(f"{gw_url}/admin/budgets/{key_id}", headers=ADMIN_HEADERS)
+                await client.get(
+                    f"{gw_url}/admin/budgets/{key_id}", headers=ADMIN_HEADERS
+                )
             ).json()
             assert snap["reserved"] == 0
             assert snap["spent"] >= 4
@@ -241,6 +249,8 @@ async def test_chaos_redis_script_flush_recovers_mid_flight(
         },
     )
     assert resp.status_code == 200
-    snap = (await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)).json()
+    snap = (
+        await gateway_client.get(f"/admin/budgets/{key_id}", headers=ADMIN_HEADERS)
+    ).json()
     assert snap["reserved"] == 0
     assert snap["spent"] > 0

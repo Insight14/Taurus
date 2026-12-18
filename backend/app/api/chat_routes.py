@@ -12,7 +12,11 @@ from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 
 from app.config import Settings
-from app.core.agent_guard import AgentRunGuard, compute_request_fingerprint, extract_run_id
+from app.core.agent_guard import (
+    AgentRunGuard,
+    compute_request_fingerprint,
+    extract_run_id,
+)
 from app.core.auth import AuthError, AuthResolver
 from app.core.budget import BudgetManager, StreamBudgetContext
 from app.core.fair_queue import FairQueueCoordinator
@@ -145,7 +149,9 @@ async def chat_completions(request: Request) -> Response:
 
     run_id = request.headers.get("x-taurus-run-id")
     cache_header: CacheDecision = (
-        "BYPASS" if request.headers.get("x-taurus-cache", "").lower() == "bypass" else "MISS"
+        "BYPASS"
+        if request.headers.get("x-taurus-cache", "").lower() == "bypass"
+        else "MISS"
     )
     client_ip = extract_client_ip(request, settings.trusted_proxies)
 
@@ -496,7 +502,9 @@ async def chat_completions(request: Request) -> Response:
 
     # 7. Budget RESERVE (fail-closed if Redis budget state unavailable)
     effective_budget_limit = (
-        caller.budget_limit if caller.budget_limit is not None else tier_cfg.default_budget_limit
+        caller.budget_limit
+        if caller.budget_limit is not None
+        else tier_cfg.default_budget_limit
     )
     effective_budget_unit = caller.budget_unit or tier_cfg.default_budget_unit
     effective_period = caller.budget_period
@@ -536,7 +544,9 @@ async def chat_completions(request: Request) -> Response:
 
         try:
             period_id = await budget_manager.current_period_id(effective_period)
-            await budget_manager.ensure_limit(caller.subject, period_id, effective_budget_limit)
+            await budget_manager.ensure_limit(
+                caller.subject, period_id, effective_budget_limit
+            )
             resv = await budget_manager.reserve(
                 subject=caller.subject,
                 period_id=period_id,
@@ -622,7 +632,9 @@ async def chat_completions(request: Request) -> Response:
 
     # 8. Provider admission (WFQ + Redis provider capacity gate)
     est_total_tokens = raw_in + (
-        budget_ctx.max_output_tokens if budget_ctx else settings.default_max_output_tokens
+        budget_ctx.max_output_tokens
+        if budget_ctx
+        else settings.default_max_output_tokens
     )
     queue_wait_ms = 0.0
     try:

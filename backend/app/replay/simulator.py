@@ -144,7 +144,10 @@ def simulate_trace(
             saturated = (
                 (cap.rpm_limit > 0 and len(rpm_window) >= cap.rpm_limit)
                 or (cap.tpm_limit > 0 and tpm_used + req_tokens > cap.tpm_limit)
-                or (cap.max_concurrency > 0 and len(active_end_times) >= cap.max_concurrency)
+                or (
+                    cap.max_concurrency > 0
+                    and len(active_end_times) >= cap.max_concurrency
+                )
             )
             if saturated:
                 # Virtual finish time prioritized by tier queue_weight (higher weight -> lower wait)
@@ -158,7 +161,10 @@ def simulate_trace(
                 projected_wait = (start_ms - now_ms) + weighted_gap + jitter
                 if projected_wait > tier_cfg.max_queue_wait_ms:
                     # Shed request & refund settled budget
-                    if tier_cfg.budget_limit is not None and rec.key_id_hash in state.budgets:
+                    if (
+                        tier_cfg.budget_limit is not None
+                        and rec.key_id_hash in state.budgets
+                    ):
                         state.budgets[rec.key_id_hash].spent = max(
                             0, state.budgets[rec.key_id_hash].spent - actual_amt
                         )

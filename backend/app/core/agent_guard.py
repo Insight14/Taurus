@@ -17,13 +17,25 @@ _STATE_NUM_MAP: dict[int, BreakerState] = {0: "CLOSED", 1: "OPEN", 2: "HALF_OPEN
 
 _CODE_INFO: dict[int, tuple[int, str, str]] = {
     1: (409, "agent_loop_detected", "Breaker is OPEN due to repeated loop fingerprint"),
-    2: (409, "agent_loop_detected", "Repeated request fingerprint tripped loop breaker"),
+    2: (
+        409,
+        "agent_loop_detected",
+        "Repeated request fingerprint tripped loop breaker",
+    ),
     3: (429, "agent_run_budget_exceeded", "max_run_calls exceeded for run"),
     4: (429, "agent_run_budget_exceeded", "max_run_tokens exceeded for run"),
     5: (429, "agent_run_budget_exceeded", "max_run_usd_micro exceeded for run"),
     6: (429, "agent_run_budget_exceeded", "max_run_duration_ms exceeded for run"),
-    7: (429, "agent_run_budget_exceeded", "max_spend_velocity_usd_micro_per_min exceeded for run"),
-    8: (409, "agent_loop_detected", "Breaker is HALF_OPEN with probe already in flight"),
+    7: (
+        429,
+        "agent_run_budget_exceeded",
+        "max_spend_velocity_usd_micro_per_min exceeded for run",
+    ),
+    8: (
+        409,
+        "agent_loop_detected",
+        "Breaker is HALF_OPEN with probe already in flight",
+    ),
 }
 
 
@@ -81,7 +93,11 @@ def compute_request_fingerprint(body: dict[str, Any]) -> str:
     # Also include assistant tool_calls from last assistant turn if present
     assistant_tools: list[Any] = []
     for msg in reversed(messages):
-        if isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls"):
+        if (
+            isinstance(msg, dict)
+            and msg.get("role") == "assistant"
+            and msg.get("tool_calls")
+        ):
             assistant_tools = list(msg.get("tool_calls") or [])
             break
     payload = json.dumps(
@@ -181,7 +197,13 @@ class AgentRunGuard:
         await self._lua.evalsha(
             "agent_guard",
             keys=self._keys(run_id),
-            args=["settle", actual_tokens, actual_cost_micro, req_id, self.config.ttl_s],
+            args=[
+                "settle",
+                actual_tokens,
+                actual_cost_micro,
+                req_id,
+                self.config.ttl_s,
+            ],
         )
 
     async def reset_run(self, run_id: str) -> None:

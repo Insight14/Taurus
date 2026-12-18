@@ -66,7 +66,9 @@ async def test_mock_llm_openai_streaming_and_usage(
     assert lines[-1] == "data: [DONE]"
     chunks = [json.loads(line[6:]) for line in lines[:-1]]
     token_chunks = [
-        c for c in chunks if c.get("choices") and c["choices"][0]["delta"].get("content")
+        c
+        for c in chunks
+        if c.get("choices") and c["choices"][0]["delta"].get("content")
     ]
     assert len(token_chunks) == 6
     usage_chunks = [c for c in chunks if "usage" in c]
@@ -100,7 +102,9 @@ async def test_mock_llm_anthropic_streaming_and_error_injection(
         },
     ) as resp:
         assert resp.status_code == 200
-        data_lines = [line async for line in resp.aiter_lines() if line.startswith("data: ")]
+        data_lines = [
+            line async for line in resp.aiter_lines() if line.startswith("data: ")
+        ]
 
     events = [json.loads(line[6:]) for line in data_lines]
     deltas = [e for e in events if e.get("type") == "content_block_delta"]

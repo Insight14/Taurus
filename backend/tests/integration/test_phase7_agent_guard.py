@@ -81,7 +81,9 @@ async def test_loop_breaker_trips_at_k_and_recovers_on_half_open_probe(
         },
         json={
             "model": "gpt-4o-mini",
-            "messages": [{"role": "user", "content": "Now summarize the final answer."}],
+            "messages": [
+                {"role": "user", "content": "Now summarize the final answer."}
+            ],
         },
     )
     assert probe.status_code == 200
@@ -121,7 +123,9 @@ async def test_healthy_agent_trace_zero_false_positives(
             json={
                 "model": "gpt-4o-mini",
                 "metadata": {"run_id": "run_healthy_1"},
-                "messages": [{"role": "user", "content": f"Execute distinct step #{step}"}],
+                "messages": [
+                    {"role": "user", "content": f"Execute distinct step #{step}"}
+                ],
             },
         )
         assert r.status_code == 200

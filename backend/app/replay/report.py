@@ -97,7 +97,9 @@ def _summarize_events(
     rate_limited = sum(1 for e in events if e.decision.outcome == "RATE_LIMITED")
     budget_denied = sum(1 for e in events if e.decision.outcome == "BUDGET_DENIED")
     loop_tripped = sum(1 for e in events if e.decision.outcome == "LOOP_TRIPPED")
-    run_budget_denied = sum(1 for e in events if e.decision.outcome == "RUN_BUDGET_DENIED")
+    run_budget_denied = sum(
+        1 for e in events if e.decision.outcome == "RUN_BUDGET_DENIED"
+    )
     shed_count = sum(1 for e in events if e.decision.outcome == "QUEUE_SHED")
     cache_hits = sum(1 for e in events if e.decision.outcome == "CACHE_HIT")
     spend_micro = sum(e.actual_cost_usd_micro for e in events)
@@ -133,7 +135,8 @@ def summarize_simulation(
         by_tier.setdefault(ev.tier, []).append(ev)
 
     per_tier = {
-        tier: _summarize_events(evs, tier_label=tier) for tier, evs in sorted(by_tier.items())
+        tier: _summarize_events(evs, tier_label=tier)
+        for tier, evs in sorted(by_tier.items())
     }
     overall = _summarize_events(sim.events, tier_label="overall")
 
@@ -201,7 +204,9 @@ def build_replay_report(
     diff_table: list[MetricDeltaRow] = []
     for name, b_val, c_val in fields:
         delta = round(float(c_val) - float(b_val), 6)
-        delta_pct = round((delta / float(b_val)) * 100.0, 2) if float(b_val) != 0 else None
+        delta_pct = (
+            round((delta / float(b_val)) * 100.0, 2) if float(b_val) != 0 else None
+        )
         diff_table.append(
             MetricDeltaRow(
                 metric=name,

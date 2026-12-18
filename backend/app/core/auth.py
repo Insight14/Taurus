@@ -107,7 +107,9 @@ class AuthResolver:
         async with self._session_factory() as session:
             tiers = (await session.scalars(select(TierConfigDB))).all()
             keys = (
-                await session.scalars(select(VirtualKeyDB).where(VirtualKeyDB.is_active.is_(True)))
+                await session.scalars(
+                    select(VirtualKeyDB).where(VirtualKeyDB.is_active.is_(True))
+                )
             ).all()
             bans = (await session.scalars(select(IpBanDB.ip))).all()
 

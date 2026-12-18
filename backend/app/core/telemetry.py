@@ -111,7 +111,9 @@ class TelemetryPublisher:
         self._redis = redis
         self._session_factory = session_factory
         self._trace_recorder = trace_recorder
-        self._audit_queue: asyncio.Queue[AuditLogDB] = asyncio.Queue(maxsize=audit_queue_size)
+        self._audit_queue: asyncio.Queue[AuditLogDB] = asyncio.Queue(
+            maxsize=audit_queue_size
+        )
         self._flush_task: asyncio.Task[None] | None = None
         self._pending_tasks: set[asyncio.Task[None]] = set()
         self.dropped_audit_count = 0
@@ -138,7 +140,9 @@ class TelemetryPublisher:
             model=event.model,
         ).inc()
         if event.cost_usd_micro > 0:
-            COST_MICRO_TOTAL.labels(tier=event.tier, model=event.model).inc(event.cost_usd_micro)
+            COST_MICRO_TOTAL.labels(tier=event.tier, model=event.model).inc(
+                event.cost_usd_micro
+            )
         GATEWAY_LATENCY_MS.observe(max(0.0, event.gateway_latency_ms))
 
         # Bounded non-blocking audit enqueue

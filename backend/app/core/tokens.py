@@ -47,8 +47,12 @@ class PricingTable:
         d_raw = raw.get("default") or {}
         default = ModelPricing(
             input_per_1m_usd_micro=int(d_raw.get("input_per_1m_usd_micro", 1_000_000)),
-            cached_input_per_1m_usd_micro=int(d_raw.get("cached_input_per_1m_usd_micro", 500_000)),
-            output_per_1m_usd_micro=int(d_raw.get("output_per_1m_usd_micro", 2_000_000)),
+            cached_input_per_1m_usd_micro=int(
+                d_raw.get("cached_input_per_1m_usd_micro", 500_000)
+            ),
+            output_per_1m_usd_micro=int(
+                d_raw.get("output_per_1m_usd_micro", 2_000_000)
+            ),
             default_max_output_tokens=int(d_raw.get("default_max_output_tokens", 1024)),
         )
         models: dict[str, ModelPricing] = {}
@@ -56,11 +60,15 @@ class PricingTable:
             models[str(name)] = ModelPricing(
                 input_per_1m_usd_micro=int(cfg["input_per_1m_usd_micro"]),
                 cached_input_per_1m_usd_micro=int(
-                    cfg.get("cached_input_per_1m_usd_micro", cfg["input_per_1m_usd_micro"])
+                    cfg.get(
+                        "cached_input_per_1m_usd_micro", cfg["input_per_1m_usd_micro"]
+                    )
                 ),
                 output_per_1m_usd_micro=int(cfg["output_per_1m_usd_micro"]),
                 default_max_output_tokens=int(
-                    cfg.get("default_max_output_tokens", default.default_max_output_tokens)
+                    cfg.get(
+                        "default_max_output_tokens", default.default_max_output_tokens
+                    )
                 ),
             )
         return cls(models, default)

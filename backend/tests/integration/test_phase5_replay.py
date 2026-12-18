@@ -42,7 +42,9 @@ def test_trace_redaction_strips_prompts_and_hashes_subject() -> None:
 def test_cli_replay_deterministic_report(tmp_path: Path) -> None:
     recs = generate_synthetic_trace(num_requests=80, seed=7)
     trace_path = tmp_path / "trace.jsonl"
-    trace_path.write_text("\n".join(r.model_dump_json() for r in recs) + "\n", encoding="utf-8")
+    trace_path.write_text(
+        "\n".join(r.model_dump_json() for r in recs) + "\n", encoding="utf-8"
+    )
 
     out1 = tmp_path / "report1.json"
     out2 = tmp_path / "report2.json"

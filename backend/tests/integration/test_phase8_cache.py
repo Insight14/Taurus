@@ -176,7 +176,9 @@ async def test_cache_lru_eviction_and_shadow_budget_cap(
         assert r.status_code == 200
 
     # Because max_entries_per_tenant=2, entry count must stay <= 2
-    q_before = (await gateway_client.get("/admin/cache/quality", headers=ADMIN_HEADERS)).json()
+    q_before = (
+        await gateway_client.get("/admin/cache/quality", headers=ADMIN_HEADERS)
+    ).json()
     assert q_before["entry_count"] == 2
 
     # Query "gamma question three" -> HIT + triggers shadow eval (100% sample rate)
@@ -196,7 +198,9 @@ async def test_cache_lru_eviction_and_shadow_budget_cap(
     assert hit.headers["X-Taurus-Cache"] == "HIT"
     await asyncio.sleep(0.25)
 
-    q_after = (await gateway_client.get("/admin/cache/quality", headers=ADMIN_HEADERS)).json()
+    q_after = (
+        await gateway_client.get("/admin/cache/quality", headers=ADMIN_HEADERS)
+    ).json()
     assert q_after["calibration"]["sample_count"] >= 1
     assert q_after["shadow_budget"]["spent_usd_micro"] <= 50_000
     assert q_after["shadow_budget"]["reserved_usd_micro"] == 0
@@ -230,7 +234,9 @@ async def test_cache_lru_eviction_and_shadow_budget_cap(
         },
     )
     await asyncio.sleep(0.15)
-    q_capped = (await gateway_client.get("/admin/cache/quality", headers=ADMIN_HEADERS)).json()
+    q_capped = (
+        await gateway_client.get("/admin/cache/quality", headers=ADMIN_HEADERS)
+    ).json()
     assert q_capped["shadow_budget"]["spent_usd_micro"] == prev_spent
 
 

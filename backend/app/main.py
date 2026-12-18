@@ -80,7 +80,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     broadcaster = TelemetryBroadcaster(redis_url=settings.redis_url)
     broadcaster.start()
 
-    custom_upstream: httpx.AsyncClient | None = getattr(app.state, "custom_upstream_client", None)
+    custom_upstream: httpx.AsyncClient | None = getattr(
+        app.state, "custom_upstream_client", None
+    )
     if custom_upstream is not None:
         upstream_client = custom_upstream
         owns_upstream = False

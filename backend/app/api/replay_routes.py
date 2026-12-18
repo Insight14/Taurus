@@ -29,8 +29,12 @@ async def get_default_policies() -> dict[str, str]:
     cur_path = REPO_ROOT / "policies" / "current.yaml"
     cand_path = REPO_ROOT / "policies" / "candidate.example.yaml"
     return {
-        "current_yaml": (cur_path.read_text(encoding="utf-8") if cur_path.exists() else ""),
-        "candidate_yaml": (cand_path.read_text(encoding="utf-8") if cand_path.exists() else ""),
+        "current_yaml": (
+            cur_path.read_text(encoding="utf-8") if cur_path.exists() else ""
+        ),
+        "candidate_yaml": (
+            cand_path.read_text(encoding="utf-8") if cand_path.exists() else ""
+        ),
     }
 
 
@@ -41,14 +45,24 @@ async def run_replay_simulation(
 ) -> ReplayReport:
     try:
         records = parse_trace_jsonl(payload.trace_jsonl)
-        baseline_policy = PolicyConfig.from_yaml_text(payload.baseline_yaml, name="baseline")
-        candidate_policy = PolicyConfig.from_yaml_text(payload.candidate_yaml, name="candidate")
+        baseline_policy = PolicyConfig.from_yaml_text(
+            payload.baseline_yaml, name="baseline"
+        )
+        candidate_policy = PolicyConfig.from_yaml_text(
+            payload.candidate_yaml, name="candidate"
+        )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid trace or policy YAML: {exc}") from exc
+        raise HTTPException(
+            status_code=400, detail=f"Invalid trace or policy YAML: {exc}"
+        ) from exc
 
     pricing_table: PricingTable = request.app.state.pricing_table
-    base_sim = simulate_trace(records, baseline_policy, pricing_table, seed=payload.seed)
-    cand_sim = simulate_trace(records, candidate_policy, pricing_table, seed=payload.seed)
+    base_sim = simulate_trace(
+        records, baseline_policy, pricing_table, seed=payload.seed
+    )
+    cand_sim = simulate_trace(
+        records, candidate_policy, pricing_table, seed=payload.seed
+    )
 
     base_weights = {t: cfg.queue_weight for t, cfg in baseline_policy.tiers.items()}
     cand_weights = {t: cfg.queue_weight for t, cfg in candidate_policy.tiers.items()}

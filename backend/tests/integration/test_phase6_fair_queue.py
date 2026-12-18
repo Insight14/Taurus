@@ -90,21 +90,29 @@ async def test_noisy_neighbor_fair_queuing_and_shed_releases_budget(
     free_shed = [r for r in free_resps if r.status_code == 503]
 
     assert ent_ok == 6, f"Enterprise must not be starved: {ent_ok}/6"
-    assert len(free_shed) >= 1, "Noisy free tenant should experience shedding under saturation"
+    assert (
+        len(free_shed) >= 1
+    ), "Noisy free tenant should experience shedding under saturation"
     assert free_shed[0].json()["error"]["code"] == "queue_timeout"
     assert int(free_shed[0].headers["Retry-After"]) >= 1
 
     # Verify shed requests released all budget reservations (I2)
     free_budget = (
-        await gateway_client.get(f"/admin/budgets/{free_key_resp['id']}", headers=ADMIN_HEADERS)
+        await gateway_client.get(
+            f"/admin/budgets/{free_key_resp['id']}", headers=ADMIN_HEADERS
+        )
     ).json()
     ent_budget = (
-        await gateway_client.get(f"/admin/budgets/{ent_key_resp['id']}", headers=ADMIN_HEADERS)
+        await gateway_client.get(
+            f"/admin/budgets/{ent_key_resp['id']}", headers=ADMIN_HEADERS
+        )
     ).json()
     assert free_budget["reserved"] == 0
     assert ent_budget["reserved"] == 0
 
-    qstats = (await gateway_client.get("/admin/queue-stats", headers=ADMIN_HEADERS)).json()
+    qstats = (
+        await gateway_client.get("/admin/queue-stats", headers=ADMIN_HEADERS)
+    ).json()
     assert qstats["jains_fairness_index"] >= 0.70
 
 
@@ -126,7 +134,9 @@ async def test_aimd_reduces_capacity_on_429_and_recovers_on_200(
     )
     assert r429.status_code == 429
 
-    stats1 = (await gateway_client.get("/admin/queue-stats", headers=ADMIN_HEADERS)).json()
+    stats1 = (
+        await gateway_client.get("/admin/queue-stats", headers=ADMIN_HEADERS)
+    ).json()
     assert stats1["provider_gates"]["openai"]["aimd_pct"] == 70
 
     # Successful 200 additively increases AIMD factor
@@ -137,13 +147,17 @@ async def test_aimd_reduces_capacity_on_429_and_recovers_on_200(
     )
     assert r200.status_code == 200
 
-    stats2 = (await gateway_client.get("/admin/queue-stats", headers=ADMIN_HEADERS)).json()
+    stats2 = (
+        await gateway_client.get("/admin/queue-stats", headers=ADMIN_HEADERS)
+    ).json()
     assert stats2["provider_gates"]["openai"]["aimd_pct"] == 72
 
 
 def test_simulator_reproduces_queue_shedding_and_fairness() -> None:
     recs = generate_synthetic_trace(num_requests=100, seed=11)
-    policy = PolicyConfig.from_yaml_file(REPO_ROOT / "policies" / "candidate.example.yaml")
+    policy = PolicyConfig.from_yaml_file(
+        REPO_ROOT / "policies" / "candidate.example.yaml"
+    )
     # Make provider_capacity tight enough to trigger simulated shedding on lower tiers
     tight_policy = PolicyConfig.from_dict(
         {
@@ -165,7 +179,11 @@ def test_simulator_reproduces_queue_shedding_and_fairness() -> None:
                     "max_queue_wait_ms": 5000,
                 },
             },
-            "provider_capacity": {"rpm_limit": 30, "tpm_limit": 0, "max_concurrency": 2},
+            "provider_capacity": {
+                "rpm_limit": 30,
+                "tpm_limit": 0,
+                "max_concurrency": 2,
+            },
         }
     )
     assert policy.name == "candidate"

@@ -65,12 +65,16 @@ class TelemetryBroadcaster:
     async def _pubsub_loop(self) -> None:
         while not self._stop_event.is_set():
             # Dedicated connection without short socket_timeout so idle pubsub does not time out.
-            sub_redis = Redis.from_url(self._redis_url, decode_responses=True, socket_timeout=None)
+            sub_redis = Redis.from_url(
+                self._redis_url, decode_responses=True, socket_timeout=None
+            )
             pubsub = sub_redis.pubsub()
             try:
                 await pubsub.subscribe(TELEMETRY_CHANNEL)
                 while not self._stop_event.is_set():
-                    msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.5)
+                    msg = await pubsub.get_message(
+                        ignore_subscribe_messages=True, timeout=0.5
+                    )
                     if msg and msg.get("type") == "message":
                         data = msg.get("data")
                         if isinstance(data, bytes):

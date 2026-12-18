@@ -79,10 +79,14 @@ class LuaScriptRegistry:
         num_keys = len(keys)
         str_args = [str(a) for a in args]
         try:
-            res = cast(Awaitable[Any], self._redis.evalsha(sha, num_keys, *keys, *str_args))
+            res = cast(
+                Awaitable[Any], self._redis.evalsha(sha, num_keys, *keys, *str_args)
+            )
             return await res
         except NoScriptError:
             sha = str(await self._redis.script_load(self._scripts[name]))
             self._shas[name] = sha
-            res = cast(Awaitable[Any], self._redis.evalsha(sha, num_keys, *keys, *str_args))
+            res = cast(
+                Awaitable[Any], self._redis.evalsha(sha, num_keys, *keys, *str_args)
+            )
             return await res

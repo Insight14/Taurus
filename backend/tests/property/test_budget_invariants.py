@@ -23,7 +23,9 @@ def budget_ops(draw: st.DrawFn) -> tuple[int, list[tuple[OpType, int, int]]]:
     ops: list[tuple[OpType, int, int]] = []
     for _ in range(n_ops):
         kind = draw(
-            st.sampled_from(["reserve", "extend", "reconcile", "dup_reconcile", "wait_expire"])
+            st.sampled_from(
+                ["reserve", "extend", "reconcile", "dup_reconcile", "wait_expire"]
+            )
         )
         req_idx = draw(st.integers(min_value=0, max_value=7))
         amount = draw(st.integers(min_value=10, max_value=800))

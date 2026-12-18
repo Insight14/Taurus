@@ -10,7 +10,8 @@ from app.proxy.forwarder import strip_hop_by_hop_headers
 
 def _make_request(peer_ip: str, headers: dict[str, str] | None = None) -> Request:
     raw_headers = [
-        (k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in (headers or {}).items()
+        (k.lower().encode("latin-1"), v.encode("latin-1"))
+        for k, v in (headers or {}).items()
     ]
     scope = {
         "type": "http",

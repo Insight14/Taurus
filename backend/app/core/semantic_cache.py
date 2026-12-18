@@ -183,7 +183,9 @@ class SemanticCacheManager:
         self._budget = budget_manager
         self._pricing = pricing_table
         self._settings = settings
-        self._embedder: EmbeddingProvider = embedder or DeterministicHashEmbedder(dim=64)
+        self._embedder: EmbeddingProvider = embedder or DeterministicHashEmbedder(
+            dim=64
+        )
         self.config = config or SemanticCacheConfig(
             target_false_hit_rate=settings.target_false_hit_rate
         )
@@ -215,13 +217,19 @@ class SemanticCacheManager:
         return temp <= config.max_temperature
 
     @staticmethod
-    def build_namespace(tenant_id: str, model: str, body: dict[str, Any]) -> tuple[str, str]:
+    def build_namespace(
+        tenant_id: str, model: str, body: dict[str, Any]
+    ) -> tuple[str, str]:
         messages = body.get("messages") or []
-        sys_msgs = [m for m in messages if isinstance(m, dict) and m.get("role") == "system"]
-        user_msgs = [m for m in messages if isinstance(m, dict) and m.get("role") != "system"]
-        sys_hash = hashlib.sha256(json.dumps(sys_msgs, sort_keys=True).encode("utf-8")).hexdigest()[
-            :12
+        sys_msgs = [
+            m for m in messages if isinstance(m, dict) and m.get("role") == "system"
         ]
+        user_msgs = [
+            m for m in messages if isinstance(m, dict) and m.get("role") != "system"
+        ]
+        sys_hash = hashlib.sha256(
+            json.dumps(sys_msgs, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:12]
         params = {
             "temperature": body.get("temperature", 0.0),
             "top_p": body.get("top_p", 1.0),
@@ -242,7 +250,9 @@ class SemanticCacheManager:
         body: dict[str, Any],
         bypass_header: bool,
     ) -> CacheLookupResult:
-        if not self.is_eligible(config=self.config, body=body, bypass_header=bypass_header):
+        if not self.is_eligible(
+            config=self.config, body=body, bypass_header=bypass_header
+        ):
             return CacheLookupResult(eligible=False, hit=False)
 
         namespace, prompt_text = self.build_namespace(tenant_id, model, body)
@@ -480,7 +490,9 @@ class SemanticCacheManager:
     async def get_quality_stats(self) -> dict[str, object]:
         async with self._session_factory() as session:
             samples = (await session.scalars(select(CacheShadowSampleDB))).all()
-            entry_count = len((await session.scalars(select(SemanticCacheEntryDB.id))).all())
+            entry_count = len(
+                (await session.scalars(select(SemanticCacheEntryDB.id))).all()
+            )
         pairs = [(s.similarity, s.agreed) for s in samples]
         report = calibrate_threshold_from_samples(
             pairs,
