@@ -1,0 +1,28 @@
+# Model pricing in integer micro-USD (1 USD = 1,000,000 usd_micro) per 1M tokens.
+# Never use floats for budget calculations.
+models:
+  gpt-4o-mini:
+    input_per_1m_usd_micro: 150000
+    cached_input_per_1m_usd_micro: 75000
+    output_per_1m_usd_micro: 600000
+    default_max_output_tokens: 1024
+  gpt-4o:
+    input_per_1m_usd_micro: 2500000
+    cached_input_per_1m_usd_micro: 1250000
+    output_per_1m_usd_micro: 10000000
+    default_max_output_tokens: 2048
+  claude-3-5-sonnet-20241022:
+    input_per_1m_usd_micro: 3000000
+    cached_input_per_1m_usd_micro: 300000
+    output_per_1m_usd_micro: 15000000
+    default_max_output_tokens: 1024
+  claude-3-5-haiku-20241022:
+    input_per_1m_usd_micro: 800000
+    cached_input_per_1m_usd_micro: 80000
+    output_per_1m_usd_micro: 4000000
+    default_max_output_tokens: 1024
+default:
+  input_per_1m_usd_micro: 1000000
+  cached_input_per_1m_usd_micro: 500000
+  output_per_1m_usd_micro: 2000000
+  default_max_output_tokens: 1024

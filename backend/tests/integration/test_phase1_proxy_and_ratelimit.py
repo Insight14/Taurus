@@ -56,7 +56,7 @@ async def test_chat_completions_non_streaming_and_headers(
     )
     assert resp.status_code == 200
     body = resp.json()
-    assert body["choices"][0]["message"]["content"].startswith("tok0")
+    assert body["choices"][0]["message"]["content"].startswith("token")
     assert resp.headers["X-RateLimit-Limit"] == "10"
     assert resp.headers["X-RateLimit-Remaining"] == "9"
     assert int(resp.headers["X-RateLimit-Reset"]) > 0

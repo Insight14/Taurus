@@ -22,6 +22,7 @@ from app.core.auth import (
     generate_virtual_key,
     issue_jwt,
 )
+from app.core.budget import BudgetManager
 from app.models.db_models import IpBanDB, TierConfigDB, VirtualKeyDB
 from app.models.schemas import (
     AuthTokenRequest,
@@ -122,6 +123,10 @@ async def create_virtual_key(
     cache_payload = AuthResolver._serialize_vkey(row)
     with suppress(RedisError):
         await redis.set(f"{VKEY_CACHE_PREFIX}{key_hash}", json.dumps(cache_payload))
+        if payload.budget_limit is not None:
+            bm: BudgetManager = request.app.state.budget_manager
+            period_id = await bm.current_period_id(payload.budget_period)
+            await bm.set_limit(key_id, period_id, payload.budget_limit)
 
     info = _to_key_info(row)
     return VirtualKeyCreateResponse(**info.model_dump(), raw_key=raw_key)
@@ -186,7 +191,86 @@ async def update_key_budget(
     cache_payload = AuthResolver._serialize_vkey(row)
     with suppress(RedisError):
         await redis.set(f"{VKEY_CACHE_PREFIX}{row.key_hash}", json.dumps(cache_payload))
+        bm: BudgetManager = request.app.state.budget_manager
+        period_id = await bm.current_period_id(payload.budget_period)
+        await bm.set_limit(key_id, period_id, payload.budget_limit)
     return _to_key_info(row)
+
+
+@admin_router.get(
+    "/budgets/{key_id}",
+    dependencies=[Depends(require_admin)],
+)
+async def get_key_budget(key_id: str, request: Request) -> dict[str, object]:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    bm: BudgetManager = request.app.state.budget_manager
+    async with session_factory() as session:
+        row = await session.get(VirtualKeyDB, key_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Key not found")
+        tier_row = await session.get(TierConfigDB, row.tier)
+    unit = row.budget_unit or (tier_row.default_budget_unit if tier_row else "usd_micro")
+    period = row.budget_period or "daily"
+    period_id = await bm.current_period_id(period)
+    snap = await bm.get_snapshot(key_id, period_id)
+    limit = snap.limit if snap.limit is not None else row.budget_limit
+    remaining = (limit - snap.spent - snap.reserved) if limit is not None else None
+    return {
+        "key_id": key_id,
+        "name": row.name,
+        "tier": row.tier,
+        "unit": unit,
+        "period": period,
+        "period_id": period_id,
+        "limit": limit,
+        "spent": snap.spent,
+        "reserved": snap.reserved,
+        "remaining": remaining,
+    }
+
+
+@admin_router.get(
+    "/budgets",
+    dependencies=[Depends(require_admin)],
+)
+async def list_budgets(request: Request) -> list[dict[str, object]]:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    bm: BudgetManager = request.app.state.budget_manager
+    async with session_factory() as session:
+        rows = (
+            await session.scalars(select(VirtualKeyDB).where(VirtualKeyDB.is_active.is_(True)))
+        ).all()
+        tiers = {t.name: t for t in (await session.scalars(select(TierConfigDB))).all()}
+    out: list[dict[str, object]] = []
+    for row in rows:
+        t = tiers.get(row.tier)
+        unit = row.budget_unit or (t.default_budget_unit if t else "usd_micro")
+        period = row.budget_period or "daily"
+        period_id = await bm.current_period_id(period)
+        snap = await bm.get_snapshot(row.id, period_id)
+        limit = snap.limit
+        if limit is None:
+            limit = (
+                row.budget_limit
+                if row.budget_limit is not None
+                else (t.default_budget_limit if t else None)
+            )
+        remaining = (limit - snap.spent - snap.reserved) if limit is not None else None
+        out.append(
+            {
+                "key_id": row.id,
+                "name": row.name,
+                "tier": row.tier,
+                "unit": unit,
+                "period": period,
+                "period_id": period_id,
+                "limit": limit,
+                "spent": snap.spent,
+                "reserved": snap.reserved,
+                "remaining": remaining,
+            }
+        )
+    return out
 
 
 @admin_router.get(

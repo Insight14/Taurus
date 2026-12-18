@@ -115,7 +115,7 @@ def _build_tokens(behavior: MockBehavior, body: dict[str, object]) -> list[str]:
             f"det-{digest}-{i}" if i == 0 else f" tok{i}"
             for i in range(behavior.tokens)
         ]
-    return [f"tok{i}" if i == 0 else f" tok{i}" for i in range(behavior.tokens)]
+    return ["token" if i == 0 else " token" for i in range(behavior.tokens)]
 
 
 def _compute_usage(

@@ -14,9 +14,15 @@ from app.api.admin_routes import admin_router, dev_auth_router
 from app.api.chat_routes import router as chat_router
 from app.config import Settings, get_settings
 from app.core.auth import AuthResolver
+from app.core.budget import BudgetManager
 from app.core.db import create_db_engine, create_session_factory, init_db
 from app.core.rate_limiter import SlidingWindowLogLimiter
-from app.core.redis_client import LuaScriptRegistry, create_redis_client, create_redis_pool
+from app.core.redis_client import (
+    LuaScriptRegistry,
+    create_redis_client,
+    create_redis_pool,
+)
+from app.core.tokens import PricingTable
 
 
 @asynccontextmanager
@@ -73,6 +79,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.session_factory = session_factory
     app.state.auth_resolver = auth_resolver
     app.state.rate_limiter = SlidingWindowLogLimiter(lua_registry)
+    app.state.budget_manager = BudgetManager(redis_client, lua_registry)
+    app.state.pricing_table = PricingTable.from_yaml(settings.pricing_path)
     app.state.upstream_client = upstream_client
 
     try:

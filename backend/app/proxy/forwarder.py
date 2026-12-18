@@ -1,4 +1,4 @@
-"""Streaming HTTP forwarder with hop-by-hop stripping, translation, and disconnect handling."""
+"""Streaming HTTP forwarder with hop-by-hop stripping, budget metering, cutoff, and reconcile."""
 
 from __future__ import annotations
 
@@ -7,14 +7,19 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import suppress
+from typing import Any
 
+import anyio
 import httpx
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from app.core.budget import StreamBudgetContext, compute_incremental_delta_amount
 from app.core.security import openai_error_response
+from app.core.tokens import compute_budget_amount, estimate_delta_tokens
 from app.providers.anthropic import AnthropicProvider
-from app.providers.base import Provider, UpstreamRequest
+from app.providers.base import Provider, UpstreamRequest, UsageInfo
 
 HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
     {
@@ -52,6 +57,151 @@ def _merge_response_headers(
     return merged
 
 
+async def _shielded_settle(
+    ctx: StreamBudgetContext | None,
+    *,
+    usage: UsageInfo | None,
+    failed_before_response: bool = False,
+    fallback_output_text: str = "",
+) -> None:
+    """Run _settle_budget shielded from both AnyIO CancelScope and asyncio cancellation."""
+    if ctx is None or ctx.reconciled:
+        return
+    with anyio.CancelScope(shield=True):
+        await asyncio.shield(
+            _settle_budget(
+                ctx,
+                usage=usage,
+                failed_before_response=failed_before_response,
+                fallback_output_text=fallback_output_text,
+            )
+        )
+
+
+async def _settle_budget(
+    ctx: StreamBudgetContext | None,
+    *,
+    usage: UsageInfo | None,
+    failed_before_response: bool = False,
+    fallback_output_text: str = "",
+) -> None:
+    """Idempotently settle budget reservation (always invoked inside asyncio.shield)."""
+    if ctx is None or ctx.reconciled:
+        return
+    ctx.reconciled = True
+
+    if failed_before_response:
+        actual_amount = 0
+    elif ctx.terminated_mid_stream or usage is None:
+        out_t = ctx.emitted_output_tokens
+        if out_t == 0 and fallback_output_text:
+            out_t = estimate_delta_tokens(fallback_output_text, ctx.model)
+        in_t = ctx.input_est_tokens
+        ctx.final_usage_in = in_t
+        ctx.final_usage_out = out_t
+        actual_amount = compute_budget_amount(
+            unit=ctx.unit,
+            pricing_table=ctx.pricing_table,
+            model=ctx.model,
+            input_tokens=in_t,
+            output_tokens=out_t,
+        )
+    else:
+        in_t = usage.input_tokens if usage.input_tokens > 0 else ctx.input_est_tokens
+        out_t = max(usage.output_tokens, ctx.emitted_output_tokens)
+        cached_t = usage.cached_input_tokens
+        ctx.final_usage_in = in_t
+        ctx.final_usage_out = out_t
+        ctx.final_usage_cached = cached_t
+        actual_amount = compute_budget_amount(
+            unit=ctx.unit,
+            pricing_table=ctx.pricing_table,
+            model=ctx.model,
+            input_tokens=in_t,
+            output_tokens=out_t,
+            cached_input_tokens=cached_t,
+        )
+
+    ctx.actual_cost_amount = actual_amount
+    ctx.reconcile_result = await ctx.manager.reconcile(
+        subject=ctx.subject,
+        period_id=ctx.period_id,
+        req_id=ctx.request_id,
+        actual_amount=actual_amount,
+    )
+
+
+def _extract_openai_delta_text(data: dict[str, Any]) -> str:
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+    delta = first.get("delta")
+    if not isinstance(delta, dict):
+        return ""
+    content = delta.get("content")
+    return str(content) if isinstance(content, str) else ""
+
+
+def _terminal_budget_sse_chunks() -> list[bytes]:
+    err_payload = {
+        "error": {
+            "message": "Stream terminated: budget exceeded mid-stream",
+            "type": "insufficient_quota",
+            "code": "stream_terminated_budget",
+        }
+    }
+    return [
+        f"data: {json.dumps(err_payload)}\n\n".encode(),
+        b"data: [DONE]\n\n",
+    ]
+
+
+async def _check_and_extend_budget(
+    ctx: StreamBudgetContext | None,
+    delta_tokens: int,
+) -> bool:
+    """Return True if stream may continue, False if budget cutoff triggered."""
+    if ctx is None:
+        return True
+
+    if await ctx.manager.is_limit_zero(ctx.subject, ctx.period_id):
+        ctx.terminated_mid_stream = True
+        return False
+
+    projected_out = ctx.emitted_output_tokens + delta_tokens
+    if ctx.reservation_mode == "incremental" and projected_out > ctx.reserved_output_tokens:
+        if ctx.reserved_output_tokens >= ctx.max_output_tokens:
+            ctx.terminated_mid_stream = True
+            return False
+        new_reserved_out = min(
+            ctx.max_output_tokens,
+            max(projected_out, ctx.reserved_output_tokens + ctx.chunk_tokens),
+        )
+        extra_amount = compute_incremental_delta_amount(
+            ctx=ctx,
+            new_reserved_output_tokens=new_reserved_out,
+        )
+        if extra_amount > 0:
+            ext = await ctx.manager.extend(
+                subject=ctx.subject,
+                period_id=ctx.period_id,
+                req_id=ctx.request_id,
+                extra_amount=extra_amount,
+                ttl_ms=ctx.ttl_ms,
+            )
+            if not ext.allowed:
+                ctx.terminated_mid_stream = True
+                return False
+            ctx.reserved_amount += extra_amount
+            ctx.remaining_after_reserve = ext.remaining
+        ctx.reserved_output_tokens = new_reserved_out
+
+    return True
+
+
 async def forward_upstream(
     *,
     request: Request,
@@ -62,6 +212,7 @@ async def forward_upstream(
     gateway_start_ns: int,
     provider: Provider | None = None,
     requested_model: str = "gpt-4o-mini",
+    budget_ctx: StreamBudgetContext | None = None,
 ) -> Response:
     """Forward request to upstream LLM, streaming without buffering on SSE."""
     clean_headers = strip_hop_by_hop_headers(upstream_req.headers)
@@ -73,11 +224,15 @@ async def forward_upstream(
     )
 
     if not stream:
+        usage: UsageInfo | None = None
+        failed = True
+        fallback_text = ""
         try:
             gateway_latency_ms = (time.perf_counter_ns() - gateway_start_ns) / 1_000_000
             taurus_headers["X-Gateway-Latency-Ms"] = f"{gateway_latency_ms:.3f}"
             resp = await upstream_client.send(req)
         except httpx.TimeoutException:
+            await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
             return openai_error_response(
                 504,
                 "Upstream request timed out",
@@ -85,7 +240,8 @@ async def forward_upstream(
                 error_type="server_error",
                 headers=taurus_headers,
             )
-        except httpx.HTTPError as exc:
+        except Exception as exc:
+            await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
             return openai_error_response(
                 502,
                 f"Upstream connection error: {exc}",
@@ -94,26 +250,45 @@ async def forward_upstream(
                 headers=taurus_headers,
             )
 
-        out_headers = _merge_response_headers(dict(resp.headers), taurus_headers)
         try:
-            body_json = resp.json()
-            if (
-                resp.status_code < 400
-                and isinstance(provider, AnthropicProvider)
-                and isinstance(body_json, dict)
-            ):
-                body_json = provider.translate_json_to_openai(body_json, requested_model)
-            return JSONResponse(
-                status_code=resp.status_code,
-                content=body_json,
-                headers=out_headers,
-            )
-        except ValueError:
-            return Response(
-                content=resp.content,
-                status_code=resp.status_code,
-                headers=out_headers,
-                media_type=resp.headers.get("content-type", "application/json"),
+            out_headers = _merge_response_headers(dict(resp.headers), taurus_headers)
+            try:
+                body_json = resp.json()
+                if resp.status_code < 400 and isinstance(body_json, dict):
+                    failed = False
+                    if provider is not None:
+                        usage = provider.extract_usage_from_json(body_json)
+                    if isinstance(provider, AnthropicProvider):
+                        body_json = provider.translate_json_to_openai(body_json, requested_model)
+                    choices = body_json.get("choices") or []
+                    if choices and isinstance(choices[0], dict):
+                        msg = choices[0].get("message") or {}
+                        fallback_text = str(msg.get("content") or "")
+                        if budget_ctx is not None and fallback_text:
+                            budget_ctx.emitted_output_tokens = estimate_delta_tokens(
+                                fallback_text, requested_model
+                            )
+                return JSONResponse(
+                    status_code=resp.status_code,
+                    content=body_json,
+                    headers=out_headers,
+                )
+            except ValueError:
+                failed = resp.status_code >= 400
+                return Response(
+                    content=resp.content,
+                    status_code=resp.status_code,
+                    headers=out_headers,
+                    media_type=resp.headers.get("content-type", "application/json"),
+                )
+        finally:
+            await asyncio.shield(
+                _settle_budget(
+                    budget_ctx,
+                    usage=usage,
+                    failed_before_response=failed,
+                    fallback_output_text=fallback_text,
+                )
             )
 
     # Streaming path: open upstream stream without buffering body.
@@ -122,6 +297,7 @@ async def forward_upstream(
         taurus_headers["X-Gateway-Latency-Ms"] = f"{gateway_latency_ms:.3f}"
         upstream_resp = await upstream_client.send(req, stream=True)
     except httpx.TimeoutException:
+        await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
         return openai_error_response(
             504,
             "Upstream stream timed out",
@@ -129,7 +305,8 @@ async def forward_upstream(
             error_type="server_error",
             headers=taurus_headers,
         )
-    except httpx.HTTPError as exc:
+    except Exception as exc:
+        await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
         return openai_error_response(
             502,
             f"Upstream connection error: {exc}",
@@ -143,6 +320,9 @@ async def forward_upstream(
             raw_err = await upstream_resp.aread()
         finally:
             await upstream_resp.aclose()
+            await asyncio.shield(
+                _settle_budget(budget_ctx, usage=None, failed_before_response=True)
+            )
         out_headers = _merge_response_headers(dict(upstream_resp.headers), taurus_headers)
         return Response(
             content=raw_err,
@@ -159,6 +339,8 @@ async def forward_upstream(
         input_tokens_acc = [0]
 
         async def translated_anthropic_stream() -> AsyncIterator[bytes]:
+            observed_usage: UsageInfo | None = None
+            observed_out_tokens = 0
             try:
                 async for line in upstream_resp.aiter_lines():
                     if await request.is_disconnected():
@@ -172,6 +354,31 @@ async def forward_upstream(
                         parsed = json.loads(raw_data)
                     except json.JSONDecodeError:
                         continue
+
+                    u = provider.extract_usage_from_sse_event(parsed)
+                    if u is not None:
+                        if u.input_tokens > 0:
+                            input_tokens_acc[0] = u.input_tokens
+                        if u.output_tokens > 0:
+                            observed_out_tokens = u.output_tokens
+                        observed_usage = UsageInfo(
+                            input_tokens=input_tokens_acc[0],
+                            output_tokens=observed_out_tokens,
+                            cached_input_tokens=u.cached_input_tokens,
+                        )
+
+                    ev_type = parsed.get("type")
+                    if ev_type == "content_block_delta":
+                        text = str((parsed.get("delta") or {}).get("text", ""))
+                        delta_toks = estimate_delta_tokens(text, requested_model)
+                        if not await _check_and_extend_budget(budget_ctx, delta_toks):
+                            await upstream_resp.aclose()
+                            for err_chunk in _terminal_budget_sse_chunks():
+                                yield err_chunk
+                            break
+                        if budget_ctx is not None:
+                            budget_ctx.emitted_output_tokens += delta_toks
+
                     for out_chunk in provider.translate_sse_line_to_openai(
                         parsed,
                         model=requested_model,
@@ -181,8 +388,12 @@ async def forward_upstream(
                         yield out_chunk
             except (asyncio.CancelledError, GeneratorExit):
                 raise
+            except Exception:
+                pass
             finally:
-                await upstream_resp.aclose()
+                with suppress(Exception):
+                    await upstream_resp.aclose()
+                await _shielded_settle(budget_ctx, usage=observed_usage)
 
         return StreamingResponse(
             translated_anthropic_stream(),
@@ -191,20 +402,46 @@ async def forward_upstream(
             media_type="text/event-stream",
         )
 
-    async def stream_bytes() -> AsyncIterator[bytes]:
+    async def openai_sse_stream() -> AsyncIterator[bytes]:
+        observed_usage: UsageInfo | None = None
         try:
-            async for chunk in upstream_resp.aiter_raw():
+            async for line in upstream_resp.aiter_lines():
                 if await request.is_disconnected():
                     break
-                if chunk:
-                    yield chunk
+                if line.startswith("data: "):
+                    raw_data = line[6:].strip()
+                    if raw_data and raw_data != "[DONE]":
+                        try:
+                            parsed = json.loads(raw_data)
+                        except json.JSONDecodeError:
+                            parsed = None
+                        if isinstance(parsed, dict):
+                            if provider is not None:
+                                u = provider.extract_usage_from_sse_event(parsed)
+                                if u is not None:
+                                    observed_usage = u
+                            delta_text = _extract_openai_delta_text(parsed)
+                            if delta_text:
+                                delta_toks = estimate_delta_tokens(delta_text, requested_model)
+                                if not await _check_and_extend_budget(budget_ctx, delta_toks):
+                                    await upstream_resp.aclose()
+                                    for err_chunk in _terminal_budget_sse_chunks():
+                                        yield err_chunk
+                                    break
+                                if budget_ctx is not None:
+                                    budget_ctx.emitted_output_tokens += delta_toks
+                yield (line + "\n").encode("utf-8")
         except (asyncio.CancelledError, GeneratorExit):
             raise
+        except Exception:
+            pass
         finally:
-            await upstream_resp.aclose()
+            with suppress(Exception):
+                await upstream_resp.aclose()
+            await _shielded_settle(budget_ctx, usage=observed_usage)
 
     return StreamingResponse(
-        stream_bytes(),
+        openai_sse_stream(),
         status_code=upstream_resp.status_code,
         headers=out_headers,
         media_type=upstream_resp.headers.get("content-type", "text/event-stream"),

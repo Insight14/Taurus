@@ -1,4 +1,4 @@
-"""OpenAI-compatible `/v1/chat/completions` proxy route with auth, tiers, and failure policy."""
+"""OpenAI-compatible `/v1/chat/completions` proxy route with hard spend guarantees."""
 
 from __future__ import annotations
 
@@ -12,8 +12,16 @@ from redis.exceptions import RedisError
 
 from app.config import Settings
 from app.core.auth import AuthError, AuthResolver
+from app.core.budget import BudgetManager, StreamBudgetContext
 from app.core.rate_limiter import RateLimitResult, SlidingWindowLogLimiter
 from app.core.security import extract_client_ip, openai_error_response
+from app.core.tokens import (
+    PricingTable,
+    compute_budget_amount,
+    count_raw_input_tokens,
+    estimate_input_tokens,
+    resolve_max_output_tokens,
+)
 from app.providers.anthropic import AnthropicProvider
 from app.providers.base import Provider
 from app.providers.openai_compat import OpenAICompatProvider
@@ -67,6 +75,8 @@ async def chat_completions(request: Request) -> Response:
     settings: Settings = request.app.state.settings
     auth_resolver: AuthResolver = request.app.state.auth_resolver
     limiter: SlidingWindowLogLimiter = request.app.state.rate_limiter
+    budget_manager: BudgetManager = request.app.state.budget_manager
+    pricing_table: PricingTable = request.app.state.pricing_table
     upstream_client: httpx.AsyncClient = request.app.state.upstream_client
 
     cache_header = (
@@ -209,6 +219,101 @@ async def chat_completions(request: Request) -> Response:
             headers=taurus_headers,
         )
 
+    # 7. Budget RESERVE (fail-closed if Redis budget state unavailable)
+    effective_budget_limit = (
+        caller.budget_limit if caller.budget_limit is not None else tier_cfg.default_budget_limit
+    )
+    effective_budget_unit = caller.budget_unit or tier_cfg.default_budget_unit
+    effective_period = caller.budget_period
+    budget_ctx: StreamBudgetContext | None = None
+
+    if effective_budget_limit is not None:
+        messages = body.get("messages") or []
+        raw_in = count_raw_input_tokens(messages, model)
+        input_est = estimate_input_tokens(
+            messages,
+            model,
+            safety_margin=settings.input_safety_margin,
+        )
+        max_out = resolve_max_output_tokens(
+            body,
+            model,
+            pricing_table,
+            fallback_cap=settings.default_max_output_tokens,
+        )
+        if "max_tokens" not in body and "max_completion_tokens" not in body:
+            body["max_tokens"] = max_out
+
+        resv_mode = tier_cfg.reservation_mode
+        if resv_mode == "incremental":
+            reserved_out = min(max_out, settings.incremental_chunk_tokens)
+        else:
+            reserved_out = max_out
+
+        reserve_amount = compute_budget_amount(
+            unit=effective_budget_unit,
+            pricing_table=pricing_table,
+            model=model,
+            input_tokens=input_est,
+            output_tokens=reserved_out,
+        )
+
+        try:
+            period_id = await budget_manager.current_period_id(effective_period)
+            await budget_manager.ensure_limit(caller.subject, period_id, effective_budget_limit)
+            resv = await budget_manager.reserve(
+                subject=caller.subject,
+                period_id=period_id,
+                req_id=request_id,
+                amount=reserve_amount,
+                ttl_ms=settings.reservation_ttl_ms,
+            )
+        except RedisError:
+            latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
+            taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+            return openai_error_response(
+                503,
+                "Budget enforcement unavailable (fail-closed policy)",
+                "upstream_unavailable",
+                error_type="server_error",
+                headers=taurus_headers,
+            )
+
+        taurus_headers["X-Taurus-Budget-Remaining"] = str(resv.remaining)
+        if not resv.allowed:
+            latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
+            taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+            return openai_error_response(
+                settings.budget_exceeded_status,
+                (
+                    f"Budget exceeded for '{caller.subject}' "
+                    f"(remaining={resv.remaining} {effective_budget_unit}, "
+                    f"needed={reserve_amount})."
+                ),
+                "budget_exceeded",
+                error_type="insufficient_quota",
+                headers=taurus_headers,
+            )
+
+        budget_ctx = StreamBudgetContext(
+            manager=budget_manager,
+            subject=caller.subject,
+            period_id=period_id,
+            request_id=request_id,
+            unit=effective_budget_unit,
+            model=model,
+            pricing_table=pricing_table,
+            reservation_mode=resv_mode,
+            input_est_tokens=input_est,
+            raw_input_tokens=raw_in,
+            max_output_tokens=max_out,
+            reserved_output_tokens=reserved_out,
+            reserved_amount=reserve_amount,
+            chunk_tokens=settings.incremental_chunk_tokens,
+            ttl_ms=settings.reservation_ttl_ms,
+            remaining_after_reserve=resv.remaining,
+        )
+
     stream = bool(body.get("stream", False))
     provider = _select_provider(model, settings)
     upstream_req = provider.build_request(
@@ -226,4 +331,5 @@ async def chat_completions(request: Request) -> Response:
         gateway_start_ns=start_ns,
         provider=provider,
         requested_model=model,
+        budget_ctx=budget_ctx,
     )

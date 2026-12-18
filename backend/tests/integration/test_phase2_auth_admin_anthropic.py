@@ -25,7 +25,9 @@ def _b64url(data: dict[str, Any]) -> str:
 
 
 @pytest.mark.asyncio
-async def test_virtual_key_lifecycle_and_revocation(gateway_client: httpx.AsyncClient) -> None:
+async def test_virtual_key_lifecycle_and_revocation(
+    gateway_client: httpx.AsyncClient,
+) -> None:
     # Create key
     create_resp = await gateway_client.post(
         "/admin/keys",
@@ -71,7 +73,9 @@ async def test_virtual_key_lifecycle_and_revocation(gateway_client: httpx.AsyncC
 
 
 @pytest.mark.asyncio
-async def test_jwt_auth_and_alg_confusion_rejected(gateway_client: httpx.AsyncClient) -> None:
+async def test_jwt_auth_and_alg_confusion_rejected(
+    gateway_client: httpx.AsyncClient,
+) -> None:
     tok_resp = await gateway_client.post(
         "/auth/token",
         json={"sub": "user_42", "tier": "enterprise", "expires_in_s": 300},
@@ -146,14 +150,19 @@ async def test_live_tier_rule_update_takes_effect_immediately(
         r = await gateway_client.post(
             "/v1/chat/completions",
             headers={"Authorization": f"Bearer {raw_key}", "X-Mock-Tokens": "2"},
-            json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]},
+            json={
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
         )
         statuses.append(r.status_code)
     assert statuses == [200, 200, 429]
 
 
 @pytest.mark.asyncio
-async def test_ip_ban_and_xff_spoof_protection(gateway_client: httpx.AsyncClient) -> None:
+async def test_ip_ban_and_xff_spoof_protection(
+    gateway_client: httpx.AsyncClient,
+) -> None:
     # ASGITransport peer defaults to 127.0.0.1 (a trusted proxy).
     # Test banning the forwarded IP 198.51.100.99
     ban_resp = await gateway_client.post(
@@ -208,7 +217,7 @@ async def test_anthropic_adapter_non_streaming_and_streaming(
     )
     assert non_stream.status_code == 200
     data = non_stream.json()
-    assert data["choices"][0]["message"]["content"].startswith("tok0")
+    assert data["choices"][0]["message"]["content"].startswith("token")
     assert data["usage"]["completion_tokens"] == 4
 
     # Streaming Anthropic via /v1/chat/completions
@@ -275,7 +284,10 @@ async def test_redis_down_behavior_per_tier(
             # Anonymous -> fail-closed (503)
             anon_res = await client.post(
                 "/v1/chat/completions",
-                json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]},
+                json={
+                    "model": "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
             )
             assert anon_res.status_code == 503
             assert anon_res.json()["error"]["code"] == "upstream_unavailable"
@@ -284,7 +296,10 @@ async def test_redis_down_behavior_per_tier(
             pro_res = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {pro_key}", "X-Mock-Tokens": "2"},
-                json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]},
+                json={
+                    "model": "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
             )
             assert pro_res.status_code == 200
             assert pro_res.headers["X-RateLimit-Remaining"] == "fail-open"
@@ -314,6 +329,9 @@ async def test_postgres_down_serves_from_redis_cache(
     res = await gateway_client.post(
         "/v1/chat/completions",
         headers={"Authorization": f"Bearer {raw_key}", "X-Mock-Tokens": "2"},
-        json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "cache ok"}]},
+        json={
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "cache ok"}],
+        },
     )
     assert res.status_code == 200
