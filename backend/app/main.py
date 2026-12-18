@@ -7,27 +7,26 @@ from contextlib import asynccontextmanager, suppress
 
 import httpx
 from fastapi import FastAPI, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis.asyncio import ConnectionPool, Redis
 
 from app.api.admin_routes import admin_router, dev_auth_router
 from app.api.chat_routes import router as chat_router
+from app.api.ws_routes import TelemetryBroadcaster, ws_router
 from app.config import Settings, get_settings
 from app.core.auth import AuthResolver
 from app.core.budget import BudgetManager
 from app.core.db import create_db_engine, create_session_factory, init_db
 from app.core.rate_limiter import SlidingWindowLogLimiter
-from app.core.redis_client import (
-    LuaScriptRegistry,
-    create_redis_client,
-    create_redis_pool,
-)
+from app.core.redis_client import LuaScriptRegistry, create_redis_client, create_redis_pool
+from app.core.telemetry import TelemetryPublisher, init_tracer
 from app.core.tokens import PricingTable
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Initialize Redis pool, Lua scripts, Postgres engine, auth resolver, and HTTP pool."""
+    """Initialize Redis pool, Lua scripts, Postgres engine, telemetry, and HTTP pool."""
     settings: Settings = getattr(app.state, "settings", None) or get_settings()
     app.state.settings = settings
 
@@ -55,6 +54,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     with suppress(Exception):
         await auth_resolver.sync_cache_from_db()
 
+    telemetry = TelemetryPublisher(redis=redis_client, session_factory=session_factory)
+    telemetry.start()
+
+    broadcaster = TelemetryBroadcaster(redis_url=settings.redis_url)
+    broadcaster.start()
+
     custom_upstream: httpx.AsyncClient | None = getattr(app.state, "custom_upstream_client", None)
     if custom_upstream is not None:
         upstream_client = custom_upstream
@@ -81,11 +86,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.rate_limiter = SlidingWindowLogLimiter(lua_registry)
     app.state.budget_manager = BudgetManager(redis_client, lua_registry)
     app.state.pricing_table = PricingTable.from_yaml(settings.pricing_path)
+    app.state.telemetry = telemetry
+    app.state.broadcaster = broadcaster
+    app.state.tracer = init_tracer()
     app.state.upstream_client = upstream_client
 
     try:
         yield
     finally:
+        await broadcaster.stop()
+        await telemetry.stop()
         if owns_upstream:
             await upstream_client.aclose()
         await redis_client.aclose()
@@ -110,8 +120,17 @@ def create_app(
     if upstream_client is not None:
         app.state.custom_upstream_client = upstream_client
 
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
     app.include_router(chat_router)
     app.include_router(admin_router)
+    app.include_router(ws_router)
     if resolved_settings.env == "dev":
         app.include_router(dev_auth_router)
 

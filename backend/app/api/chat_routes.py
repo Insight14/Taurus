@@ -1,4 +1,4 @@
-"""OpenAI-compatible `/v1/chat/completions` proxy route with hard spend guarantees."""
+"""OpenAI-compatible `/v1/chat/completions` proxy route with telemetry & spend guarantees."""
 
 from __future__ import annotations
 
@@ -15,6 +15,13 @@ from app.core.auth import AuthError, AuthResolver
 from app.core.budget import BudgetManager, StreamBudgetContext
 from app.core.rate_limiter import RateLimitResult, SlidingWindowLogLimiter
 from app.core.security import extract_client_ip, openai_error_response
+from app.core.telemetry import (
+    CacheDecision,
+    DecisionType,
+    TelemetryEvent,
+    TelemetryPublisher,
+    utc_iso_now,
+)
 from app.core.tokens import (
     PricingTable,
     compute_budget_amount,
@@ -25,7 +32,7 @@ from app.core.tokens import (
 from app.providers.anthropic import AnthropicProvider
 from app.providers.base import Provider
 from app.providers.openai_compat import OpenAICompatProvider
-from app.proxy.forwarder import forward_upstream
+from app.proxy.forwarder import RequestTelemetryContext, forward_upstream
 
 router = APIRouter()
 
@@ -68,6 +75,46 @@ def _select_provider(model: str, settings: Settings) -> Provider:
     )
 
 
+def _publish_rejection(
+    publisher: TelemetryPublisher | None,
+    *,
+    request_id: str,
+    run_id: str | None,
+    client_ip: str,
+    subject: str,
+    tier: str,
+    provider: str,
+    model: str,
+    status_code: int,
+    decision: DecisionType,
+    block_reason: str,
+    cache: CacheDecision,
+    latency_ms: float,
+) -> None:
+    if publisher is None:
+        return
+    publisher.publish(
+        TelemetryEvent(
+            timestamp=utc_iso_now(),
+            request_id=request_id,
+            run_id=run_id,
+            client_ip=client_ip,
+            subject=subject,
+            tier=tier,
+            provider=provider,
+            model=model,
+            method="POST",
+            path="/v1/chat/completions",
+            status_code=status_code,
+            decision=decision,
+            block_reason=block_reason,
+            cache=cache,
+            gateway_latency_ms=round(latency_ms, 3),
+            total_latency_ms=round(latency_ms, 3),
+        )
+    )
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(request: Request) -> Response:
     start_ns = time.perf_counter_ns()
@@ -78,10 +125,13 @@ async def chat_completions(request: Request) -> Response:
     budget_manager: BudgetManager = request.app.state.budget_manager
     pricing_table: PricingTable = request.app.state.pricing_table
     upstream_client: httpx.AsyncClient = request.app.state.upstream_client
+    telemetry: TelemetryPublisher | None = getattr(request.app.state, "telemetry", None)
 
-    cache_header = (
+    run_id = request.headers.get("x-taurus-run-id")
+    cache_header: CacheDecision = (
         "BYPASS" if request.headers.get("x-taurus-cache", "").lower() == "bypass" else "MISS"
     )
+    client_ip = extract_client_ip(request, settings.trusted_proxies)
 
     # 1. Identify caller (virtual key / JWT / client IP)
     try:
@@ -97,6 +147,21 @@ async def chat_completions(request: Request) -> Response:
             budget_remaining="unlimited",
             gateway_latency_ms=latency_ms,
         )
+        _publish_rejection(
+            telemetry,
+            request_id=request_id,
+            run_id=run_id,
+            client_ip=client_ip,
+            subject=client_ip,
+            tier="anonymous",
+            provider="unknown",
+            model="unknown",
+            status_code=401,
+            decision="UPSTREAM_ERROR",
+            block_reason="unauthorized",
+            cache=cache_header,
+            latency_ms=latency_ms,
+        )
         return openai_error_response(
             401,
             exc.message,
@@ -109,7 +174,6 @@ async def chat_completions(request: Request) -> Response:
     tier_cfg = await auth_resolver.resolve_tier(caller.tier)
 
     # 3. IP blocklist check
-    client_ip = extract_client_ip(request, settings.trusted_proxies)
     if await auth_resolver.is_ip_banned(client_ip):
         latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
         headers = _build_taurus_headers(
@@ -120,6 +184,21 @@ async def chat_completions(request: Request) -> Response:
             cache_status=cache_header,
             budget_remaining="unlimited",
             gateway_latency_ms=latency_ms,
+        )
+        _publish_rejection(
+            telemetry,
+            request_id=request_id,
+            run_id=run_id,
+            client_ip=client_ip,
+            subject=caller.subject,
+            tier=tier_cfg.name,
+            provider="unknown",
+            model="unknown",
+            status_code=403,
+            decision="IP_BLOCKED",
+            block_reason="ip_blocked",
+            cache=cache_header,
+            latency_ms=latency_ms,
         )
         return openai_error_response(
             403,
@@ -155,6 +234,21 @@ async def chat_completions(request: Request) -> Response:
                 retry_after_s=5,
                 gateway_latency_ms=latency_ms,
             )
+            _publish_rejection(
+                telemetry,
+                request_id=request_id,
+                run_id=run_id,
+                client_ip=client_ip,
+                subject=caller.subject,
+                tier=tier_cfg.name,
+                provider="unknown",
+                model="unknown",
+                status_code=503,
+                decision="UPSTREAM_ERROR",
+                block_reason="rate_limiter_unavailable",
+                cache=cache_header,
+                latency_ms=latency_ms,
+            )
             return openai_error_response(
                 503,
                 "Rate limiter unavailable (fail-closed policy for tier)",
@@ -186,6 +280,21 @@ async def chat_completions(request: Request) -> Response:
         if not rl.allowed:
             latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
             taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+            _publish_rejection(
+                telemetry,
+                request_id=request_id,
+                run_id=run_id,
+                client_ip=client_ip,
+                subject=caller.subject,
+                tier=tier_cfg.name,
+                provider="unknown",
+                model="unknown",
+                status_code=429,
+                decision="RATE_LIMITED",
+                block_reason="rate_limit_exceeded",
+                cache=cache_header,
+                latency_ms=latency_ms,
+            )
             return openai_error_response(
                 429,
                 f"Rate limit exceeded for tier '{tier_cfg.name}'. Retry after {rl.retry_after_s}s.",
@@ -207,10 +316,26 @@ async def chat_completions(request: Request) -> Response:
         )
 
     model = str(body.get("model", "gpt-4o-mini"))
+    provider = _select_provider(model, settings)
     allowed_models = caller.allowed_models or tier_cfg.allowed_models
     if allowed_models and model not in allowed_models:
         latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
         taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+        _publish_rejection(
+            telemetry,
+            request_id=request_id,
+            run_id=run_id,
+            client_ip=client_ip,
+            subject=caller.subject,
+            tier=tier_cfg.name,
+            provider=provider.name,
+            model=model,
+            status_code=403,
+            decision="UPSTREAM_ERROR",
+            block_reason="model_not_allowed",
+            cache=cache_header,
+            latency_ms=latency_ms,
+        )
         return openai_error_response(
             403,
             f"Model '{model}' is not permitted for this caller",
@@ -218,6 +343,10 @@ async def chat_completions(request: Request) -> Response:
             error_type="permission_error",
             headers=taurus_headers,
         )
+
+    messages = body.get("messages") or []
+    raw_in = count_raw_input_tokens(messages, model)
+    reserved_tokens_for_telemetry = 0
 
     # 7. Budget RESERVE (fail-closed if Redis budget state unavailable)
     effective_budget_limit = (
@@ -228,8 +357,6 @@ async def chat_completions(request: Request) -> Response:
     budget_ctx: StreamBudgetContext | None = None
 
     if effective_budget_limit is not None:
-        messages = body.get("messages") or []
-        raw_in = count_raw_input_tokens(messages, model)
         input_est = estimate_input_tokens(
             messages,
             model,
@@ -250,6 +377,7 @@ async def chat_completions(request: Request) -> Response:
         else:
             reserved_out = max_out
 
+        reserved_tokens_for_telemetry = input_est + reserved_out
         reserve_amount = compute_budget_amount(
             unit=effective_budget_unit,
             pricing_table=pricing_table,
@@ -271,6 +399,21 @@ async def chat_completions(request: Request) -> Response:
         except RedisError:
             latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
             taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+            _publish_rejection(
+                telemetry,
+                request_id=request_id,
+                run_id=run_id,
+                client_ip=client_ip,
+                subject=caller.subject,
+                tier=tier_cfg.name,
+                provider=provider.name,
+                model=model,
+                status_code=503,
+                decision="UPSTREAM_ERROR",
+                block_reason="budget_store_unavailable",
+                cache=cache_header,
+                latency_ms=latency_ms,
+            )
             return openai_error_response(
                 503,
                 "Budget enforcement unavailable (fail-closed policy)",
@@ -283,6 +426,21 @@ async def chat_completions(request: Request) -> Response:
         if not resv.allowed:
             latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
             taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+            _publish_rejection(
+                telemetry,
+                request_id=request_id,
+                run_id=run_id,
+                client_ip=client_ip,
+                subject=caller.subject,
+                tier=tier_cfg.name,
+                provider=provider.name,
+                model=model,
+                status_code=settings.budget_exceeded_status,
+                decision="BUDGET_DENIED",
+                block_reason="budget_exceeded",
+                cache=cache_header,
+                latency_ms=latency_ms,
+            )
             return openai_error_response(
                 settings.budget_exceeded_status,
                 (
@@ -315,11 +473,32 @@ async def chat_completions(request: Request) -> Response:
         )
 
     stream = bool(body.get("stream", False))
-    provider = _select_provider(model, settings)
     upstream_req = provider.build_request(
         body=body,
         incoming_headers=dict(request.headers),
         stream=stream,
+    )
+
+    telemetry_ctx = (
+        RequestTelemetryContext(
+            publisher=telemetry,
+            pricing_table=pricing_table,
+            request_id=request_id,
+            run_id=run_id,
+            client_ip=client_ip,
+            subject=caller.subject,
+            tier=tier_cfg.name,
+            provider=provider.name,
+            model=model,
+            method="POST",
+            path="/v1/chat/completions",
+            cache=cache_header,
+            gateway_start_ns=start_ns,
+            raw_input_tokens=raw_in,
+            reserved_tokens=reserved_tokens_for_telemetry,
+        )
+        if telemetry is not None
+        else None
     )
 
     return await forward_upstream(
@@ -332,4 +511,5 @@ async def chat_completions(request: Request) -> Response:
         provider=provider,
         requested_model=model,
         budget_ctx=budget_ctx,
+        telemetry_ctx=telemetry_ctx,
     )

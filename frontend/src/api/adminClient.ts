@@ -1,0 +1,108 @@
+import type {
+  BudgetPeriod,
+  BudgetSnapshotItem,
+  BudgetUnit,
+  IpBanInfo,
+  ReservationMode,
+  TierSchema,
+  VirtualKeyCreateResponse,
+  VirtualKeyInfo,
+} from "../types/telemetry";
+
+export class AdminClient {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly adminKey: string,
+  ) {}
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const resp = await fetch(`${this.baseUrl.replace(/\/$/, "")}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Key": this.adminKey,
+        ...(init?.headers ?? {}),
+      },
+    });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Admin API ${resp.status}: ${text}`);
+    }
+    return (await resp.json()) as T;
+  }
+
+  listTiers(): Promise<TierSchema[]> {
+    return this.request<TierSchema[]>("/admin/tiers");
+  }
+
+  updateTier(
+    tierName: string,
+    patch: Partial<{
+      rpm_limit: number;
+      reservation_mode: ReservationMode;
+      fail_open_rate_limit: boolean;
+      queue_weight: number;
+    }>,
+  ): Promise<TierSchema> {
+    return this.request<TierSchema>(`/admin/tiers/${encodeURIComponent(tierName)}`, {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  listKeys(): Promise<VirtualKeyInfo[]> {
+    return this.request<VirtualKeyInfo[]>("/admin/keys");
+  }
+
+  createKey(payload: {
+    name: string;
+    tier: string;
+    budget_unit?: BudgetUnit | null;
+    budget_limit?: number | null;
+    budget_period?: BudgetPeriod;
+  }): Promise<VirtualKeyCreateResponse> {
+    return this.request<VirtualKeyCreateResponse>("/admin/keys", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  revokeKey(keyId: string): Promise<{ revoked: boolean; key_id: string }> {
+    return this.request<{ revoked: boolean; key_id: string }>(
+      `/admin/keys/${encodeURIComponent(keyId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  listBudgets(): Promise<BudgetSnapshotItem[]> {
+    return this.request<BudgetSnapshotItem[]>("/admin/budgets");
+  }
+
+  updateBudget(
+    keyId: string,
+    payload: { budget_unit: BudgetUnit; budget_limit: number; budget_period: BudgetPeriod },
+  ): Promise<VirtualKeyInfo> {
+    return this.request<VirtualKeyInfo>(`/admin/budgets/${encodeURIComponent(keyId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  listBans(): Promise<IpBanInfo[]> {
+    return this.request<IpBanInfo[]>("/admin/bans");
+  }
+
+  addBan(ip: string, reason: string): Promise<IpBanInfo> {
+    return this.request<IpBanInfo>("/admin/bans", {
+      method: "POST",
+      body: JSON.stringify({ ip, reason }),
+    });
+  }
+
+  removeBan(ip: string): Promise<{ removed: boolean; ip: string }> {
+    return this.request<{ removed: boolean; ip: string }>(
+      `/admin/bans/${encodeURIComponent(ip)}`,
+      { method: "DELETE" },
+    );
+  }
+}

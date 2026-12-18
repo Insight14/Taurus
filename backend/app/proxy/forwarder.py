@@ -1,4 +1,4 @@
-"""Streaming HTTP forwarder with hop-by-hop stripping, budget metering, cutoff, and reconcile."""
+"""Streaming HTTP forwarder with hop-by-hop stripping, budget metering, cutoff, and telemetry."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Any
 
 import anyio
@@ -17,7 +18,19 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.core.budget import StreamBudgetContext, compute_incremental_delta_amount
 from app.core.security import openai_error_response
-from app.core.tokens import compute_budget_amount, estimate_delta_tokens
+from app.core.telemetry import (
+    CacheDecision,
+    DecisionType,
+    TelemetryEvent,
+    TelemetryPublisher,
+    utc_iso_now,
+)
+from app.core.tokens import (
+    PricingTable,
+    compute_budget_amount,
+    compute_cost_usd_micro,
+    estimate_delta_tokens,
+)
 from app.providers.anthropic import AnthropicProvider
 from app.providers.base import Provider, UpstreamRequest, UsageInfo
 
@@ -35,6 +48,28 @@ HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
         "content-length",
     }
 )
+
+
+@dataclass
+class RequestTelemetryContext:
+    publisher: TelemetryPublisher
+    pricing_table: PricingTable
+    request_id: str
+    run_id: str | None
+    client_ip: str
+    subject: str
+    tier: str
+    provider: str
+    model: str
+    method: str
+    path: str
+    cache: CacheDecision
+    gateway_start_ns: int
+    raw_input_tokens: int
+    reserved_tokens: int = 0
+    queue_wait_ms: float = 0.0
+    gateway_latency_ms: float = 0.0
+    upstream_ttfb_ms: float = 0.0
 
 
 def strip_hop_by_hop_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -85,7 +120,7 @@ async def _settle_budget(
     failed_before_response: bool = False,
     fallback_output_text: str = "",
 ) -> None:
-    """Idempotently settle budget reservation (always invoked inside asyncio.shield)."""
+    """Idempotently settle budget reservation (always invoked inside shield)."""
     if ctx is None or ctx.reconciled:
         return
     ctx.reconciled = True
@@ -128,6 +163,73 @@ async def _settle_budget(
         period_id=ctx.period_id,
         req_id=ctx.request_id,
         actual_amount=actual_amount,
+    )
+
+
+def _emit_forward_telemetry(
+    tctx: RequestTelemetryContext | None,
+    budget_ctx: StreamBudgetContext | None,
+    *,
+    status_code: int,
+    usage: UsageInfo | None,
+    emitted_out: int,
+    decision: DecisionType,
+    block_reason: str | None = None,
+) -> None:
+    if tctx is None:
+        return
+    total_ms = (time.perf_counter_ns() - tctx.gateway_start_ns) / 1_000_000
+    if budget_ctx is not None and (budget_ctx.final_usage_in > 0 or budget_ctx.final_usage_out > 0):
+        in_t = budget_ctx.final_usage_in
+        out_t = budget_ctx.final_usage_out
+        cached_t = budget_ctx.final_usage_cached
+    elif usage is not None:
+        in_t = usage.input_tokens if usage.input_tokens > 0 else tctx.raw_input_tokens
+        out_t = max(usage.output_tokens, emitted_out)
+        cached_t = usage.cached_input_tokens
+    else:
+        in_t = tctx.raw_input_tokens if status_code < 400 else 0
+        out_t = emitted_out
+        cached_t = 0
+
+    cost_micro = (
+        compute_cost_usd_micro(
+            tctx.pricing_table,
+            tctx.model,
+            input_tokens=in_t,
+            output_tokens=out_t,
+            cached_input_tokens=cached_t,
+        )
+        if (in_t > 0 or out_t > 0)
+        else 0
+    )
+
+    tctx.publisher.publish(
+        TelemetryEvent(
+            timestamp=utc_iso_now(),
+            request_id=tctx.request_id,
+            run_id=tctx.run_id,
+            client_ip=tctx.client_ip,
+            subject=tctx.subject,
+            tier=tctx.tier,
+            provider=tctx.provider,
+            model=tctx.model,
+            method=tctx.method,
+            path=tctx.path,
+            status_code=status_code,
+            decision=decision,
+            block_reason=block_reason,
+            cache=tctx.cache,
+            input_tokens=in_t,
+            output_tokens=out_t,
+            reserved_tokens=tctx.reserved_tokens,
+            cost_usd_micro=cost_micro,
+            stream_terminated=bool(budget_ctx and budget_ctx.terminated_mid_stream),
+            queue_wait_ms=round(tctx.queue_wait_ms, 3),
+            gateway_latency_ms=round(tctx.gateway_latency_ms, 3),
+            upstream_ttfb_ms=round(tctx.upstream_ttfb_ms, 3),
+            total_latency_ms=round(total_ms, 3),
+        )
     )
 
 
@@ -213,6 +315,7 @@ async def forward_upstream(
     provider: Provider | None = None,
     requested_model: str = "gpt-4o-mini",
     budget_ctx: StreamBudgetContext | None = None,
+    telemetry_ctx: RequestTelemetryContext | None = None,
 ) -> Response:
     """Forward request to upstream LLM, streaming without buffering on SSE."""
     clean_headers = strip_hop_by_hop_headers(upstream_req.headers)
@@ -227,12 +330,33 @@ async def forward_upstream(
         usage: UsageInfo | None = None
         failed = True
         fallback_text = ""
+        emitted_out = 0
+        resp_status = 502
+        decision: DecisionType = "UPSTREAM_ERROR"
+        block_reason: str | None = None
         try:
             gateway_latency_ms = (time.perf_counter_ns() - gateway_start_ns) / 1_000_000
             taurus_headers["X-Gateway-Latency-Ms"] = f"{gateway_latency_ms:.3f}"
+            if telemetry_ctx is not None:
+                telemetry_ctx.gateway_latency_ms = gateway_latency_ms
+            send_start_ns = time.perf_counter_ns()
             resp = await upstream_client.send(req)
+            if telemetry_ctx is not None:
+                telemetry_ctx.upstream_ttfb_ms = (
+                    time.perf_counter_ns() - send_start_ns
+                ) / 1_000_000
+            resp_status = resp.status_code
         except httpx.TimeoutException:
             await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
+            _emit_forward_telemetry(
+                telemetry_ctx,
+                budget_ctx,
+                status_code=504,
+                usage=None,
+                emitted_out=0,
+                decision="UPSTREAM_ERROR",
+                block_reason="upstream_timeout",
+            )
             return openai_error_response(
                 504,
                 "Upstream request timed out",
@@ -242,6 +366,15 @@ async def forward_upstream(
             )
         except Exception as exc:
             await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
+            _emit_forward_telemetry(
+                telemetry_ctx,
+                budget_ctx,
+                status_code=502,
+                usage=None,
+                emitted_out=0,
+                decision="UPSTREAM_ERROR",
+                block_reason="upstream_connection_error",
+            )
             return openai_error_response(
                 502,
                 f"Upstream connection error: {exc}",
@@ -256,6 +389,7 @@ async def forward_upstream(
                 body_json = resp.json()
                 if resp.status_code < 400 and isinstance(body_json, dict):
                     failed = False
+                    decision = "ALLOWED"
                     if provider is not None:
                         usage = provider.extract_usage_from_json(body_json)
                     if isinstance(provider, AnthropicProvider):
@@ -264,10 +398,12 @@ async def forward_upstream(
                     if choices and isinstance(choices[0], dict):
                         msg = choices[0].get("message") or {}
                         fallback_text = str(msg.get("content") or "")
-                        if budget_ctx is not None and fallback_text:
-                            budget_ctx.emitted_output_tokens = estimate_delta_tokens(
-                                fallback_text, requested_model
-                            )
+                        if fallback_text:
+                            emitted_out = estimate_delta_tokens(fallback_text, requested_model)
+                            if budget_ctx is not None:
+                                budget_ctx.emitted_output_tokens = emitted_out
+                else:
+                    block_reason = f"upstream_status_{resp.status_code}"
                 return JSONResponse(
                     status_code=resp.status_code,
                     content=body_json,
@@ -275,6 +411,8 @@ async def forward_upstream(
                 )
             except ValueError:
                 failed = resp.status_code >= 400
+                if not failed:
+                    decision = "ALLOWED"
                 return Response(
                     content=resp.content,
                     status_code=resp.status_code,
@@ -282,22 +420,43 @@ async def forward_upstream(
                     media_type=resp.headers.get("content-type", "application/json"),
                 )
         finally:
-            await asyncio.shield(
-                _settle_budget(
-                    budget_ctx,
-                    usage=usage,
-                    failed_before_response=failed,
-                    fallback_output_text=fallback_text,
-                )
+            await _shielded_settle(
+                budget_ctx,
+                usage=usage,
+                failed_before_response=failed,
+                fallback_output_text=fallback_text,
+            )
+            _emit_forward_telemetry(
+                telemetry_ctx,
+                budget_ctx,
+                status_code=resp_status,
+                usage=usage,
+                emitted_out=emitted_out,
+                decision=decision,
+                block_reason=block_reason,
             )
 
     # Streaming path: open upstream stream without buffering body.
+    send_start_ns = time.perf_counter_ns()
     try:
         gateway_latency_ms = (time.perf_counter_ns() - gateway_start_ns) / 1_000_000
         taurus_headers["X-Gateway-Latency-Ms"] = f"{gateway_latency_ms:.3f}"
+        if telemetry_ctx is not None:
+            telemetry_ctx.gateway_latency_ms = gateway_latency_ms
         upstream_resp = await upstream_client.send(req, stream=True)
+        if telemetry_ctx is not None:
+            telemetry_ctx.upstream_ttfb_ms = (time.perf_counter_ns() - send_start_ns) / 1_000_000
     except httpx.TimeoutException:
         await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
+        _emit_forward_telemetry(
+            telemetry_ctx,
+            budget_ctx,
+            status_code=504,
+            usage=None,
+            emitted_out=0,
+            decision="UPSTREAM_ERROR",
+            block_reason="upstream_timeout",
+        )
         return openai_error_response(
             504,
             "Upstream stream timed out",
@@ -307,6 +466,15 @@ async def forward_upstream(
         )
     except Exception as exc:
         await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
+        _emit_forward_telemetry(
+            telemetry_ctx,
+            budget_ctx,
+            status_code=502,
+            usage=None,
+            emitted_out=0,
+            decision="UPSTREAM_ERROR",
+            block_reason="upstream_connection_error",
+        )
         return openai_error_response(
             502,
             f"Upstream connection error: {exc}",
@@ -320,8 +488,15 @@ async def forward_upstream(
             raw_err = await upstream_resp.aread()
         finally:
             await upstream_resp.aclose()
-            await asyncio.shield(
-                _settle_budget(budget_ctx, usage=None, failed_before_response=True)
+            await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
+            _emit_forward_telemetry(
+                telemetry_ctx,
+                budget_ctx,
+                status_code=upstream_resp.status_code,
+                usage=None,
+                emitted_out=0,
+                decision="UPSTREAM_ERROR",
+                block_reason=f"upstream_status_{upstream_resp.status_code}",
             )
         out_headers = _merge_response_headers(dict(upstream_resp.headers), taurus_headers)
         return Response(
@@ -341,6 +516,7 @@ async def forward_upstream(
         async def translated_anthropic_stream() -> AsyncIterator[bytes]:
             observed_usage: UsageInfo | None = None
             observed_out_tokens = 0
+            emitted_tokens = 0
             try:
                 async for line in upstream_resp.aiter_lines():
                     if await request.is_disconnected():
@@ -376,6 +552,7 @@ async def forward_upstream(
                             for err_chunk in _terminal_budget_sse_chunks():
                                 yield err_chunk
                             break
+                        emitted_tokens += delta_toks
                         if budget_ctx is not None:
                             budget_ctx.emitted_output_tokens += delta_toks
 
@@ -394,6 +571,22 @@ async def forward_upstream(
                 with suppress(Exception):
                     await upstream_resp.aclose()
                 await _shielded_settle(budget_ctx, usage=observed_usage)
+                final_dec: DecisionType = (
+                    "TERMINATED_BUDGET"
+                    if (budget_ctx and budget_ctx.terminated_mid_stream)
+                    else "ALLOWED"
+                )
+                _emit_forward_telemetry(
+                    telemetry_ctx,
+                    budget_ctx,
+                    status_code=upstream_resp.status_code,
+                    usage=observed_usage,
+                    emitted_out=emitted_tokens,
+                    decision=final_dec,
+                    block_reason=(
+                        "stream_terminated_budget" if final_dec == "TERMINATED_BUDGET" else None
+                    ),
+                )
 
         return StreamingResponse(
             translated_anthropic_stream(),
@@ -404,6 +597,7 @@ async def forward_upstream(
 
     async def openai_sse_stream() -> AsyncIterator[bytes]:
         observed_usage: UsageInfo | None = None
+        emitted_tokens = 0
         try:
             async for line in upstream_resp.aiter_lines():
                 if await request.is_disconnected():
@@ -428,6 +622,7 @@ async def forward_upstream(
                                     for err_chunk in _terminal_budget_sse_chunks():
                                         yield err_chunk
                                     break
+                                emitted_tokens += delta_toks
                                 if budget_ctx is not None:
                                     budget_ctx.emitted_output_tokens += delta_toks
                 yield (line + "\n").encode("utf-8")
@@ -439,6 +634,22 @@ async def forward_upstream(
             with suppress(Exception):
                 await upstream_resp.aclose()
             await _shielded_settle(budget_ctx, usage=observed_usage)
+            final_dec: DecisionType = (
+                "TERMINATED_BUDGET"
+                if (budget_ctx and budget_ctx.terminated_mid_stream)
+                else "ALLOWED"
+            )
+            _emit_forward_telemetry(
+                telemetry_ctx,
+                budget_ctx,
+                status_code=upstream_resp.status_code,
+                usage=observed_usage,
+                emitted_out=emitted_tokens,
+                decision=final_dec,
+                block_reason=(
+                    "stream_terminated_budget" if final_dec == "TERMINATED_BUDGET" else None
+                ),
+            )
 
     return StreamingResponse(
         openai_sse_stream(),
