@@ -8,9 +8,11 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 
 from app.config import Settings
+from app.core.agent_guard import AgentRunGuard, compute_request_fingerprint, extract_run_id
 from app.core.auth import AuthError, AuthResolver
 from app.core.budget import BudgetManager, StreamBudgetContext
 from app.core.fair_queue import FairQueueCoordinator
@@ -27,6 +29,7 @@ from app.core.telemetry import (
 from app.core.tokens import (
     PricingTable,
     compute_budget_amount,
+    compute_cost_usd_micro,
     count_raw_input_tokens,
     estimate_input_tokens,
     resolve_max_output_tokens,
@@ -133,6 +136,7 @@ async def chat_completions(request: Request) -> Response:
     budget_manager: BudgetManager = request.app.state.budget_manager
     fair_queue: FairQueueCoordinator = request.app.state.fair_queue
     provider_gate: ProviderGate = request.app.state.provider_gate
+    agent_guard: AgentRunGuard = request.app.state.agent_guard
     pricing_table: PricingTable = request.app.state.pricing_table
     upstream_client: httpx.AsyncClient = request.app.state.upstream_client
     telemetry: TelemetryPublisher | None = getattr(request.app.state, "telemetry", None)
@@ -369,6 +373,73 @@ async def chat_completions(request: Request) -> Response:
     raw_in = count_raw_input_tokens(messages, model)
     reserved_tokens_for_telemetry = 0
 
+    # 5. Agent run guard & loop breaker (when X-Taurus-Run-Id or metadata.run_id is present)
+    if run_id is None:
+        run_id = extract_run_id(dict(request.headers), body)
+    if run_id is not None:
+        est_out_for_run = resolve_max_output_tokens(
+            body,
+            model,
+            pricing_table,
+            fallback_cap=settings.default_max_output_tokens,
+        )
+        est_cost_for_run = compute_cost_usd_micro(
+            pricing_table,
+            model,
+            input_tokens=raw_in,
+            output_tokens=est_out_for_run,
+        )
+        fp = compute_request_fingerprint(body)
+        try:
+            guard_res = await agent_guard.check_and_enter(
+                run_id=run_id,
+                req_id=request_id,
+                fingerprint=fp,
+                est_tokens=raw_in + est_out_for_run,
+                est_cost_micro=est_cost_for_run,
+            )
+        except RedisError:
+            guard_res = None
+
+        if guard_res is not None and not guard_res.allowed:
+            latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
+            taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
+            dec_type: DecisionType = (
+                "LOOP_TRIPPED"
+                if guard_res.error_code == "agent_loop_detected"
+                else "RUN_BUDGET_DENIED"
+            )
+            _publish_rejection(
+                telemetry,
+                request_id=request_id,
+                run_id=run_id,
+                client_ip=client_ip,
+                subject=caller.subject,
+                tier=tier_cfg.name,
+                provider=provider.name,
+                model=model,
+                status_code=guard_res.status_code,
+                decision=dec_type,
+                block_reason=guard_res.error_code,
+                cache=cache_header,
+                latency_ms=latency_ms,
+            )
+            return JSONResponse(
+                status_code=guard_res.status_code,
+                headers=taurus_headers,
+                content={
+                    "error": {
+                        "message": guard_res.limit_tripped,
+                        "type": "agent_guard_error",
+                        "code": guard_res.error_code,
+                        "run_id": run_id,
+                        "breaker_state": guard_res.breaker_state,
+                        "limit_tripped": guard_res.limit_tripped,
+                        "reset_instructions": f"POST /admin/agent-runs/{run_id}/reset",
+                    }
+                },
+            )
+
     # 7. Budget RESERVE (fail-closed if Redis budget state unavailable)
     effective_budget_limit = (
         caller.budget_limit if caller.budget_limit is not None else tier_cfg.default_budget_limit
@@ -567,6 +638,7 @@ async def chat_completions(request: Request) -> Response:
             raw_input_tokens=raw_in,
             reserved_tokens=reserved_tokens_for_telemetry,
             queue_wait_ms=queue_wait_ms,
+            agent_guard=agent_guard,
         )
         if telemetry is not None
         else None

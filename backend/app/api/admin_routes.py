@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.core.agent_guard import AgentGuardConfig, AgentRunGuard
 from app.core.auth import (
     IP_BANS_KEY,
     TIER_CACHE_PREFIX,
@@ -399,6 +400,39 @@ async def configure_provider_gate(
 async def get_queue_stats(request: Request) -> dict[str, object]:
     fq: FairQueueCoordinator = request.app.state.fair_queue
     return await fq.get_stats()
+
+
+@admin_router.get(
+    "/agent-guard", response_model=AgentGuardConfig, dependencies=[Depends(require_admin)]
+)
+async def get_agent_guard_config(request: Request) -> AgentGuardConfig:
+    guard: AgentRunGuard = request.app.state.agent_guard
+    return guard.config
+
+
+@admin_router.put(
+    "/agent-guard", response_model=AgentGuardConfig, dependencies=[Depends(require_admin)]
+)
+async def update_agent_guard_config(
+    payload: AgentGuardConfig,
+    request: Request,
+) -> AgentGuardConfig:
+    guard: AgentRunGuard = request.app.state.agent_guard
+    guard.config = payload
+    return guard.config
+
+
+@admin_router.get("/agent-runs", dependencies=[Depends(require_admin)])
+async def list_agent_runs(request: Request) -> list[dict[str, object]]:
+    guard: AgentRunGuard = request.app.state.agent_guard
+    return await guard.list_runs()
+
+
+@admin_router.post("/agent-runs/{run_id}/reset", dependencies=[Depends(require_admin)])
+async def reset_agent_run(run_id: str, request: Request) -> dict[str, object]:
+    guard: AgentRunGuard = request.app.state.agent_guard
+    await guard.reset_run(run_id)
+    return {"reset": True, "run_id": run_id}
 
 
 @dev_auth_router.post("/token")

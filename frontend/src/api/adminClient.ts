@@ -144,4 +144,25 @@ export class AdminClient {
   }> {
     return this.request("/admin/queue-stats");
   }
+
+  listAgentRuns(): Promise<
+    Array<{
+      run_id: string;
+      calls: number;
+      tokens: number;
+      cost_usd_micro: number;
+      breaker_state: "CLOSED" | "OPEN" | "HALF_OPEN";
+      trips: number;
+      trip_reason: string;
+      started_ms: number;
+    }>
+  > {
+    return this.request("/admin/agent-runs");
+  }
+
+  resetAgentRun(runId: string): Promise<{ reset: boolean; run_id: string }> {
+    return this.request(`/admin/agent-runs/${encodeURIComponent(runId)}/reset`, {
+      method: "POST",
+    });
+  }
 }

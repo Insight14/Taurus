@@ -16,6 +16,7 @@ import httpx
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from app.core.agent_guard import AgentRunGuard
 from app.core.budget import StreamBudgetContext, compute_incremental_delta_amount
 from app.core.provider_gate import ProviderGate
 from app.core.security import openai_error_response
@@ -71,6 +72,7 @@ class RequestTelemetryContext:
     queue_wait_ms: float = 0.0
     gateway_latency_ms: float = 0.0
     upstream_ttfb_ms: float = 0.0
+    agent_guard: AgentRunGuard | None = None
 
 
 def strip_hop_by_hop_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -184,19 +186,16 @@ async def _settle_budget(
     )
 
 
-def _emit_forward_telemetry(
+def _compute_usage_and_cost(
     tctx: RequestTelemetryContext | None,
     budget_ctx: StreamBudgetContext | None,
     *,
     status_code: int,
     usage: UsageInfo | None,
     emitted_out: int,
-    decision: DecisionType,
-    block_reason: str | None = None,
-) -> None:
+) -> tuple[int, int, int, int]:
     if tctx is None:
-        return
-    total_ms = (time.perf_counter_ns() - tctx.gateway_start_ns) / 1_000_000
+        return (0, 0, 0, 0)
     if budget_ctx is not None and (budget_ctx.final_usage_in > 0 or budget_ctx.final_usage_out > 0):
         in_t = budget_ctx.final_usage_in
         out_t = budget_ctx.final_usage_out
@@ -220,6 +219,55 @@ def _emit_forward_telemetry(
         )
         if (in_t > 0 or out_t > 0)
         else 0
+    )
+    return (in_t, out_t, cached_t, cost_micro)
+
+
+async def _shielded_run_settle(
+    tctx: RequestTelemetryContext | None,
+    budget_ctx: StreamBudgetContext | None,
+    *,
+    status_code: int,
+    usage: UsageInfo | None,
+    emitted_out: int,
+) -> None:
+    if tctx is None or tctx.agent_guard is None or not tctx.run_id or status_code >= 400:
+        return
+    in_t, out_t, _, cost_micro = _compute_usage_and_cost(
+        tctx,
+        budget_ctx,
+        status_code=status_code,
+        usage=usage,
+        emitted_out=emitted_out,
+    )
+    with anyio.CancelScope(shield=True), suppress(Exception):
+        await tctx.agent_guard.settle_run(
+            run_id=tctx.run_id,
+            req_id=tctx.request_id,
+            actual_tokens=in_t + out_t,
+            actual_cost_micro=cost_micro,
+        )
+
+
+def _emit_forward_telemetry(
+    tctx: RequestTelemetryContext | None,
+    budget_ctx: StreamBudgetContext | None,
+    *,
+    status_code: int,
+    usage: UsageInfo | None,
+    emitted_out: int,
+    decision: DecisionType,
+    block_reason: str | None = None,
+) -> None:
+    if tctx is None:
+        return
+    total_ms = (time.perf_counter_ns() - tctx.gateway_start_ns) / 1_000_000
+    in_t, out_t, _, cost_micro = _compute_usage_and_cost(
+        tctx,
+        budget_ctx,
+        status_code=status_code,
+        usage=usage,
+        emitted_out=emitted_out,
     )
 
     tctx.publisher.publish(
@@ -456,6 +504,13 @@ async def forward_upstream(
                 failed_before_response=failed,
                 fallback_output_text=fallback_text,
             )
+            await _shielded_run_settle(
+                telemetry_ctx,
+                budget_ctx,
+                status_code=resp_status,
+                usage=usage,
+                emitted_out=emitted_out,
+            )
             _emit_forward_telemetry(
                 telemetry_ctx,
                 budget_ctx,
@@ -615,6 +670,13 @@ async def forward_upstream(
                     status_code=upstream_resp.status_code,
                 )
                 await _shielded_settle(budget_ctx, usage=observed_usage)
+                await _shielded_run_settle(
+                    telemetry_ctx,
+                    budget_ctx,
+                    status_code=upstream_resp.status_code,
+                    usage=observed_usage,
+                    emitted_out=emitted_tokens,
+                )
                 final_dec: DecisionType = (
                     "TERMINATED_BUDGET"
                     if (budget_ctx and budget_ctx.terminated_mid_stream)
@@ -684,6 +746,13 @@ async def forward_upstream(
                 status_code=upstream_resp.status_code,
             )
             await _shielded_settle(budget_ctx, usage=observed_usage)
+            await _shielded_run_settle(
+                telemetry_ctx,
+                budget_ctx,
+                status_code=upstream_resp.status_code,
+                usage=observed_usage,
+                emitted_out=emitted_tokens,
+            )
             final_dec: DecisionType = (
                 "TERMINATED_BUDGET"
                 if (budget_ctx and budget_ctx.terminated_mid_stream)

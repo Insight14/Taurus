@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Shield } from "lucide-react";
 import { AdminClient } from "./api/adminClient";
+import { AgentRunsPanel } from "./components/AgentRunsPanel";
 import { KpiCards } from "./components/KpiCards";
 import { LiveEventFeed } from "./components/LiveEventFeed";
 import { QueueFairnessPanel } from "./components/QueueFairnessPanel";
@@ -10,7 +11,7 @@ import { SpendBudgetPanel } from "./components/SpendBudgetPanel";
 import { TrafficChart } from "./components/TrafficChart";
 import { useTelemetrySocket } from "./hooks/useTelemetrySocket";
 
-type TabId = "overview" | "feed" | "budgets" | "rules" | "replay" | "queue";
+type TabId = "overview" | "feed" | "budgets" | "rules" | "replay" | "queue" | "runs";
 
 const API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "http://localhost:8000";
@@ -31,6 +32,7 @@ export default function App() {
     { id: "rules", label: "Rules" },
     { id: "replay", label: "Replay Lab" },
     { id: "queue", label: "Queue & Fairness" },
+    { id: "runs", label: "Agent Runs" },
   ];
 
   const statusBadge =
@@ -97,6 +99,7 @@ export default function App() {
         {tab === "rules" && <RuleConfigPanel admin={admin} />}
         {tab === "replay" && <ReplayLab admin={admin} />}
         {tab === "queue" && <QueueFairnessPanel admin={admin} />}
+        {tab === "runs" && <AgentRunsPanel admin={admin} />}
       </main>
     </div>
   );

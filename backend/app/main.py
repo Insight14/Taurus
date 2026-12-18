@@ -16,6 +16,7 @@ from app.api.chat_routes import router as chat_router
 from app.api.replay_routes import replay_router
 from app.api.ws_routes import TelemetryBroadcaster, ws_router
 from app.config import Settings, get_settings
+from app.core.agent_guard import AgentRunGuard
 from app.core.auth import AuthResolver
 from app.core.budget import BudgetManager
 from app.core.db import create_db_engine, create_session_factory, init_db
@@ -98,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     budget_manager = BudgetManager(redis_client, lua_registry)
     provider_gate = ProviderGate(redis_client, lua_registry)
     fair_queue = FairQueueCoordinator(provider_gate)
+    agent_guard = AgentRunGuard(redis_client, lua_registry)
 
     app.state.redis_pool = pool
     app.state.redis = redis_client
@@ -109,6 +111,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.budget_manager = budget_manager
     app.state.provider_gate = provider_gate
     app.state.fair_queue = fair_queue
+    app.state.agent_guard = agent_guard
     app.state.pricing_table = PricingTable.from_yaml(settings.pricing_path)
     app.state.telemetry = telemetry
     app.state.trace_recorder = trace_recorder
