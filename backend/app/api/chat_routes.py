@@ -29,6 +29,8 @@ from app.core.tokens import (
     estimate_input_tokens,
     resolve_max_output_tokens,
 )
+from app.policy.engine import check_model_allowed, compute_reservation_tokens
+from app.policy.models import TierPolicy
 from app.providers.anthropic import AnthropicProvider
 from app.providers.base import Provider
 from app.providers.openai_compat import OpenAICompatProvider
@@ -129,7 +131,9 @@ async def chat_completions(request: Request) -> Response:
 
     run_id = request.headers.get("x-taurus-run-id")
     cache_header: CacheDecision = (
-        "BYPASS" if request.headers.get("x-taurus-cache", "").lower() == "bypass" else "MISS"
+        "BYPASS"
+        if request.headers.get("x-taurus-cache", "").lower() == "bypass"
+        else "MISS"
     )
     client_ip = extract_client_ip(request, settings.trusted_proxies)
 
@@ -317,8 +321,19 @@ async def chat_completions(request: Request) -> Response:
 
     model = str(body.get("model", "gpt-4o-mini"))
     provider = _select_provider(model, settings)
-    allowed_models = caller.allowed_models or tier_cfg.allowed_models
-    if allowed_models and model not in allowed_models:
+    tier_policy = TierPolicy(
+        name=tier_cfg.name,
+        rpm_limit=tier_cfg.rpm_limit,
+        window_ms=tier_cfg.window_ms,
+        budget_unit=tier_cfg.default_budget_unit,
+        budget_limit=tier_cfg.default_budget_limit,
+        allowed_models=tuple(tier_cfg.allowed_models),
+        queue_weight=tier_cfg.queue_weight,
+        max_queue_wait_ms=tier_cfg.max_queue_wait_ms,
+        reservation_mode=tier_cfg.reservation_mode,
+        fail_open_rate_limit=tier_cfg.fail_open_rate_limit,
+    )
+    if not check_model_allowed(model, tier_policy, tuple(caller.allowed_models)):
         latency_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
         taurus_headers["X-Gateway-Latency-Ms"] = f"{latency_ms:.3f}"
         _publish_rejection(
@@ -350,7 +365,9 @@ async def chat_completions(request: Request) -> Response:
 
     # 7. Budget RESERVE (fail-closed if Redis budget state unavailable)
     effective_budget_limit = (
-        caller.budget_limit if caller.budget_limit is not None else tier_cfg.default_budget_limit
+        caller.budget_limit
+        if caller.budget_limit is not None
+        else tier_cfg.default_budget_limit
     )
     effective_budget_unit = caller.budget_unit or tier_cfg.default_budget_unit
     effective_period = caller.budget_period
@@ -372,10 +389,12 @@ async def chat_completions(request: Request) -> Response:
             body["max_tokens"] = max_out
 
         resv_mode = tier_cfg.reservation_mode
-        if resv_mode == "incremental":
-            reserved_out = min(max_out, settings.incremental_chunk_tokens)
-        else:
-            reserved_out = max_out
+        reserved_out = compute_reservation_tokens(
+            input_est_tokens=input_est,
+            max_output_tokens=max_out,
+            reservation_mode=resv_mode,
+            incremental_chunk_tokens=settings.incremental_chunk_tokens,
+        )
 
         reserved_tokens_for_telemetry = input_est + reserved_out
         reserve_amount = compute_budget_amount(
@@ -388,7 +407,9 @@ async def chat_completions(request: Request) -> Response:
 
         try:
             period_id = await budget_manager.current_period_id(effective_period)
-            await budget_manager.ensure_limit(caller.subject, period_id, effective_budget_limit)
+            await budget_manager.ensure_limit(
+                caller.subject, period_id, effective_budget_limit
+            )
             resv = await budget_manager.reserve(
                 subject=caller.subject,
                 period_id=period_id,

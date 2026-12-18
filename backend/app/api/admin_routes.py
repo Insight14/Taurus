@@ -94,7 +94,9 @@ async def create_virtual_key(
     payload: VirtualKeyCreateRequest,
     request: Request,
 ) -> VirtualKeyCreateResponse:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     redis: Redis = request.app.state.redis
     raw_key, key_hash, key_prefix = generate_virtual_key()
     key_id = f"key_{uuid.uuid4().hex[:12]}"
@@ -102,7 +104,9 @@ async def create_virtual_key(
     async with session_factory() as session:
         tier_row = await session.get(TierConfigDB, payload.tier)
         if tier_row is None:
-            raise HTTPException(status_code=404, detail=f"Unknown tier '{payload.tier}'")
+            raise HTTPException(
+                status_code=404, detail=f"Unknown tier '{payload.tier}'"
+            )
 
         row = VirtualKeyDB(
             id=key_id,
@@ -138,17 +142,23 @@ async def create_virtual_key(
     dependencies=[Depends(require_admin)],
 )
 async def list_virtual_keys(request: Request) -> list[VirtualKeyInfo]:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     async with session_factory() as session:
         rows = (
-            await session.scalars(select(VirtualKeyDB).order_by(VirtualKeyDB.created_at.desc()))
+            await session.scalars(
+                select(VirtualKeyDB).order_by(VirtualKeyDB.created_at.desc())
+            )
         ).all()
     return [_to_key_info(r) for r in rows]
 
 
 @admin_router.delete("/keys/{key_id}", dependencies=[Depends(require_admin)])
 async def revoke_virtual_key(key_id: str, request: Request) -> dict[str, object]:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     redis: Redis = request.app.state.redis
 
     async with session_factory() as session:
@@ -175,7 +185,9 @@ async def update_key_budget(
     payload: BudgetUpdateRequest,
     request: Request,
 ) -> VirtualKeyInfo:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     redis: Redis = request.app.state.redis
 
     async with session_factory() as session:
@@ -202,14 +214,18 @@ async def update_key_budget(
     dependencies=[Depends(require_admin)],
 )
 async def get_key_budget(key_id: str, request: Request) -> dict[str, object]:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     bm: BudgetManager = request.app.state.budget_manager
     async with session_factory() as session:
         row = await session.get(VirtualKeyDB, key_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Key not found")
         tier_row = await session.get(TierConfigDB, row.tier)
-    unit = row.budget_unit or (tier_row.default_budget_unit if tier_row else "usd_micro")
+    unit = row.budget_unit or (
+        tier_row.default_budget_unit if tier_row else "usd_micro"
+    )
     period = row.budget_period or "daily"
     period_id = await bm.current_period_id(period)
     snap = await bm.get_snapshot(key_id, period_id)
@@ -234,11 +250,15 @@ async def get_key_budget(key_id: str, request: Request) -> dict[str, object]:
     dependencies=[Depends(require_admin)],
 )
 async def list_budgets(request: Request) -> list[dict[str, object]]:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     bm: BudgetManager = request.app.state.budget_manager
     async with session_factory() as session:
         rows = (
-            await session.scalars(select(VirtualKeyDB).where(VirtualKeyDB.is_active.is_(True)))
+            await session.scalars(
+                select(VirtualKeyDB).where(VirtualKeyDB.is_active.is_(True))
+            )
         ).all()
         tiers = {t.name: t for t in (await session.scalars(select(TierConfigDB))).all()}
     out: list[dict[str, object]] = []
@@ -279,9 +299,13 @@ async def list_budgets(request: Request) -> list[dict[str, object]]:
     dependencies=[Depends(require_admin)],
 )
 async def list_tiers(request: Request) -> list[TierSchema]:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     async with session_factory() as session:
-        rows = (await session.scalars(select(TierConfigDB).order_by(TierConfigDB.name))).all()
+        rows = (
+            await session.scalars(select(TierConfigDB).order_by(TierConfigDB.name))
+        ).all()
     return [_to_tier_schema(r) for r in rows]
 
 
@@ -295,7 +319,9 @@ async def update_tier(
     payload: TierUpdateRequest,
     request: Request,
 ) -> TierSchema:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     redis: Redis = request.app.state.redis
 
     async with session_factory() as session:
@@ -320,9 +346,13 @@ async def update_tier(
     dependencies=[Depends(require_admin)],
 )
 async def list_bans(request: Request) -> list[IpBanInfo]:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     async with session_factory() as session:
-        rows = (await session.scalars(select(IpBanDB).order_by(IpBanDB.created_at.desc()))).all()
+        rows = (
+            await session.scalars(select(IpBanDB).order_by(IpBanDB.created_at.desc()))
+        ).all()
     return [IpBanInfo(ip=r.ip, reason=r.reason, created_at=r.created_at) for r in rows]
 
 
@@ -332,7 +362,9 @@ async def list_bans(request: Request) -> list[IpBanInfo]:
     dependencies=[Depends(require_admin)],
 )
 async def add_ban(payload: IpBanCreateRequest, request: Request) -> IpBanInfo:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     redis: Redis = request.app.state.redis
 
     async with session_factory() as session:
@@ -352,7 +384,9 @@ async def add_ban(payload: IpBanCreateRequest, request: Request) -> IpBanInfo:
 
 @admin_router.delete("/bans/{ip}", dependencies=[Depends(require_admin)])
 async def remove_ban(ip: str, request: Request) -> dict[str, object]:
-    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    session_factory: async_sessionmaker[AsyncSession] = (
+        request.app.state.session_factory
+    )
     redis: Redis = request.app.state.redis
 
     async with session_factory() as session:
@@ -368,7 +402,9 @@ async def remove_ban(ip: str, request: Request) -> dict[str, object]:
 
 
 @dev_auth_router.post("/token")
-async def dev_issue_token(payload: AuthTokenRequest, request: Request) -> dict[str, str]:
+async def dev_issue_token(
+    payload: AuthTokenRequest, request: Request
+) -> dict[str, str]:
     """Dev-only JWT issuer endpoint (only mounted when ENV=dev)."""
     settings: Settings = request.app.state.settings
     if settings.env != "dev":

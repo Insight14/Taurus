@@ -79,7 +79,10 @@ async def test_telemetry_websocket_receives_live_events(
 
                     ok = await client.post(
                         f"{gw_url}/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {raw_key}", "X-Mock-Tokens": "6"},
+                        headers={
+                            "Authorization": f"Bearer {raw_key}",
+                            "X-Mock-Tokens": "6",
+                        },
                         json={
                             "model": "gpt-4o-mini",
                             "messages": [{"role": "user", "content": "telemetry"}],
@@ -105,7 +108,9 @@ async def test_telemetry_websocket_receives_live_events(
                     decisions = {ev["decision"] for ev in received}
                     assert "ALLOWED" in decisions
                     assert "RATE_LIMITED" in decisions
-                    allowed_ev = next(ev for ev in received if ev["decision"] == "ALLOWED")
+                    allowed_ev = next(
+                        ev for ev in received if ev["decision"] == "ALLOWED"
+                    )
                     assert allowed_ev["output_tokens"] == 6
                     assert int(str(allowed_ev["cost_usd_micro"])) > 0
 
@@ -113,13 +118,17 @@ async def test_telemetry_websocket_receives_live_events(
                     assert metrics.status_code == 200
                     assert "taurus_requests_total" in metrics.text
 
-                    budgets = await client.get(f"{gw_url}/admin/budgets", headers=ADMIN_HEADERS)
+                    budgets = await client.get(
+                        f"{gw_url}/admin/budgets", headers=ADMIN_HEADERS
+                    )
                     assert budgets.status_code == 200
                     assert len(budgets.json()) >= 1
 
 
 @pytest.mark.asyncio
-async def test_slow_ws_client_drops_oldest_and_never_blocks(test_redis_url: str) -> None:
+async def test_slow_ws_client_drops_oldest_and_never_blocks(
+    test_redis_url: str,
+) -> None:
     broadcaster = TelemetryBroadcaster(redis_url=test_redis_url, client_queue_size=4)
     q = broadcaster.register()
     for i in range(20):

@@ -3,6 +3,7 @@ import type {
   BudgetSnapshotItem,
   BudgetUnit,
   IpBanInfo,
+  ReplayReport,
   ReservationMode,
   TierSchema,
   VirtualKeyCreateResponse,
@@ -104,5 +105,21 @@ export class AdminClient {
       `/admin/bans/${encodeURIComponent(ip)}`,
       { method: "DELETE" },
     );
+  }
+
+  getDefaultPolicies(): Promise<{ current_yaml: string; candidate_yaml: string }> {
+    return this.request<{ current_yaml: string; candidate_yaml: string }>("/replay/policies");
+  }
+
+  simulateReplay(payload: {
+    trace_jsonl: string;
+    baseline_yaml: string;
+    candidate_yaml: string;
+    seed: number;
+  }): Promise<ReplayReport> {
+    return this.request<ReplayReport>("/replay/simulate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   }
 }

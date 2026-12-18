@@ -75,7 +75,9 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     return async_sessionmaker(engine, expire_on_commit=False)
 
 
-async def init_db(engine: AsyncEngine, session_factory: async_sessionmaker[AsyncSession]) -> None:
+async def init_db(
+    engine: AsyncEngine, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
     """Create database tables if absent and seed default tiers."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

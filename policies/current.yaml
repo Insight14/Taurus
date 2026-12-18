@@ -1,0 +1,59 @@
+name: current
+default_max_output_tokens: 1024
+input_safety_margin: 0.10
+
+tiers:
+  anonymous:
+    rpm_limit: 10
+    window_ms: 60000
+    budget_unit: usd_micro
+    budget_limit: null
+    queue_weight: 1
+    max_queue_wait_ms: 2000
+    reservation_mode: worst_case
+    fail_open_rate_limit: false
+  free:
+    rpm_limit: 30
+    window_ms: 60000
+    budget_unit: usd_micro
+    budget_limit: 1000000
+    queue_weight: 2
+    max_queue_wait_ms: 3000
+    reservation_mode: worst_case
+    fail_open_rate_limit: false
+  pro:
+    rpm_limit: 120
+    window_ms: 60000
+    budget_unit: usd_micro
+    budget_limit: 50000000
+    queue_weight: 4
+    max_queue_wait_ms: 5000
+    reservation_mode: worst_case
+    fail_open_rate_limit: true
+  enterprise:
+    rpm_limit: 600
+    window_ms: 60000
+    budget_unit: usd_micro
+    budget_limit: 500000000
+    queue_weight: 8
+    max_queue_wait_ms: 10000
+    reservation_mode: worst_case
+    fail_open_rate_limit: true
+
+provider_capacity:
+  rpm_limit: 0
+  tpm_limit: 0
+  max_concurrency: 0
+
+loop_breaker:
+  enabled: false
+  window_size: 10
+  repeat_threshold: 3
+  max_run_tokens: 50000
+  max_run_usd_micro: 1000000
+  max_run_calls: 20
+
+cache:
+  enabled: false
+  similarity_threshold: 0.92
+  max_temperature: 0.3

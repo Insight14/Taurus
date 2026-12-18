@@ -3,12 +3,13 @@ import { Shield } from "lucide-react";
 import { AdminClient } from "./api/adminClient";
 import { KpiCards } from "./components/KpiCards";
 import { LiveEventFeed } from "./components/LiveEventFeed";
+import { ReplayLab } from "./components/ReplayLab";
 import { RuleConfigPanel } from "./components/RuleConfigPanel";
 import { SpendBudgetPanel } from "./components/SpendBudgetPanel";
 import { TrafficChart } from "./components/TrafficChart";
 import { useTelemetrySocket } from "./hooks/useTelemetrySocket";
 
-type TabId = "overview" | "feed" | "budgets" | "rules";
+type TabId = "overview" | "feed" | "budgets" | "rules" | "replay";
 
 const API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "http://localhost:8000";
@@ -27,6 +28,7 @@ export default function App() {
     { id: "feed", label: "Live Feed" },
     { id: "budgets", label: "Spend & Budgets" },
     { id: "rules", label: "Rules" },
+    { id: "replay", label: "Replay Lab" },
   ];
 
   const statusBadge =
@@ -91,6 +93,7 @@ export default function App() {
         {tab === "feed" && <LiveEventFeed events={events} />}
         {tab === "budgets" && <SpendBudgetPanel admin={admin} events={events} />}
         {tab === "rules" && <RuleConfigPanel admin={admin} />}
+        {tab === "replay" && <ReplayLab admin={admin} />}
       </main>
     </div>
   );

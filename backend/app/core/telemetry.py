@@ -15,6 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.db_models import AuditLogDB
+from app.replay.trace import TraceRecorder, hash_subject, redact_trace_record
 
 TELEMETRY_CHANNEL = "taurus:telemetry"
 
@@ -104,11 +105,15 @@ class TelemetryPublisher:
         *,
         redis: Redis,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
+        trace_recorder: TraceRecorder | None = None,
         audit_queue_size: int = 2048,
     ) -> None:
         self._redis = redis
         self._session_factory = session_factory
-        self._audit_queue: asyncio.Queue[AuditLogDB] = asyncio.Queue(maxsize=audit_queue_size)
+        self._trace_recorder = trace_recorder
+        self._audit_queue: asyncio.Queue[AuditLogDB] = asyncio.Queue(
+            maxsize=audit_queue_size
+        )
         self._flush_task: asyncio.Task[None] | None = None
         self._pending_tasks: set[asyncio.Task[None]] = set()
         self.dropped_audit_count = 0
@@ -135,7 +140,9 @@ class TelemetryPublisher:
             model=event.model,
         ).inc()
         if event.cost_usd_micro > 0:
-            COST_MICRO_TOTAL.labels(tier=event.tier, model=event.model).inc(event.cost_usd_micro)
+            COST_MICRO_TOTAL.labels(tier=event.tier, model=event.model).inc(
+                event.cost_usd_micro
+            )
         GATEWAY_LATENCY_MS.observe(max(0.0, event.gateway_latency_ms))
 
         # Bounded non-blocking audit enqueue
@@ -159,6 +166,24 @@ class TelemetryPublisher:
         task = asyncio.create_task(self._publish_redis(payload))
         self._pending_tasks.add(task)
         task.add_done_callback(self._pending_tasks.discard)
+
+        if self._trace_recorder is not None:
+            rec = redact_trace_record(
+                {
+                    "ts_ms": int(datetime.now(UTC).timestamp() * 1000),
+                    "key_id_hash": hash_subject(event.subject),
+                    "tier": event.tier,
+                    "model": event.model,
+                    "input_tokens": event.input_tokens,
+                    "output_tokens": event.output_tokens,
+                    "ttfb_ms": event.upstream_ttfb_ms,
+                    "total_ms": event.total_latency_ms,
+                    "cache_decision": event.cache,
+                    "run_id": event.run_id,
+                    "status": event.status_code,
+                }
+            )
+            self._trace_recorder.record(rec)
 
     async def _publish_redis(self, payload: str) -> None:
         with suppress(Exception):

@@ -179,7 +179,9 @@ def _emit_forward_telemetry(
     if tctx is None:
         return
     total_ms = (time.perf_counter_ns() - tctx.gateway_start_ns) / 1_000_000
-    if budget_ctx is not None and (budget_ctx.final_usage_in > 0 or budget_ctx.final_usage_out > 0):
+    if budget_ctx is not None and (
+        budget_ctx.final_usage_in > 0 or budget_ctx.final_usage_out > 0
+    ):
         in_t = budget_ctx.final_usage_in
         out_t = budget_ctx.final_usage_out
         cached_t = budget_ctx.final_usage_cached
@@ -274,7 +276,10 @@ async def _check_and_extend_budget(
         return False
 
     projected_out = ctx.emitted_output_tokens + delta_tokens
-    if ctx.reservation_mode == "incremental" and projected_out > ctx.reserved_output_tokens:
+    if (
+        ctx.reservation_mode == "incremental"
+        and projected_out > ctx.reserved_output_tokens
+    ):
         if ctx.reserved_output_tokens >= ctx.max_output_tokens:
             ctx.terminated_mid_stream = True
             return False
@@ -393,13 +398,17 @@ async def forward_upstream(
                     if provider is not None:
                         usage = provider.extract_usage_from_json(body_json)
                     if isinstance(provider, AnthropicProvider):
-                        body_json = provider.translate_json_to_openai(body_json, requested_model)
+                        body_json = provider.translate_json_to_openai(
+                            body_json, requested_model
+                        )
                     choices = body_json.get("choices") or []
                     if choices and isinstance(choices[0], dict):
                         msg = choices[0].get("message") or {}
                         fallback_text = str(msg.get("content") or "")
                         if fallback_text:
-                            emitted_out = estimate_delta_tokens(fallback_text, requested_model)
+                            emitted_out = estimate_delta_tokens(
+                                fallback_text, requested_model
+                            )
                             if budget_ctx is not None:
                                 budget_ctx.emitted_output_tokens = emitted_out
                 else:
@@ -445,7 +454,9 @@ async def forward_upstream(
             telemetry_ctx.gateway_latency_ms = gateway_latency_ms
         upstream_resp = await upstream_client.send(req, stream=True)
         if telemetry_ctx is not None:
-            telemetry_ctx.upstream_ttfb_ms = (time.perf_counter_ns() - send_start_ns) / 1_000_000
+            telemetry_ctx.upstream_ttfb_ms = (
+                time.perf_counter_ns() - send_start_ns
+            ) / 1_000_000
     except httpx.TimeoutException:
         await _shielded_settle(budget_ctx, usage=None, failed_before_response=True)
         _emit_forward_telemetry(
@@ -498,7 +509,9 @@ async def forward_upstream(
                 decision="UPSTREAM_ERROR",
                 block_reason=f"upstream_status_{upstream_resp.status_code}",
             )
-        out_headers = _merge_response_headers(dict(upstream_resp.headers), taurus_headers)
+        out_headers = _merge_response_headers(
+            dict(upstream_resp.headers), taurus_headers
+        )
         return Response(
             content=raw_err,
             status_code=upstream_resp.status_code,
@@ -584,7 +597,9 @@ async def forward_upstream(
                     emitted_out=emitted_tokens,
                     decision=final_dec,
                     block_reason=(
-                        "stream_terminated_budget" if final_dec == "TERMINATED_BUDGET" else None
+                        "stream_terminated_budget"
+                        if final_dec == "TERMINATED_BUDGET"
+                        else None
                     ),
                 )
 
@@ -616,8 +631,12 @@ async def forward_upstream(
                                     observed_usage = u
                             delta_text = _extract_openai_delta_text(parsed)
                             if delta_text:
-                                delta_toks = estimate_delta_tokens(delta_text, requested_model)
-                                if not await _check_and_extend_budget(budget_ctx, delta_toks):
+                                delta_toks = estimate_delta_tokens(
+                                    delta_text, requested_model
+                                )
+                                if not await _check_and_extend_budget(
+                                    budget_ctx, delta_toks
+                                ):
                                     await upstream_resp.aclose()
                                     for err_chunk in _terminal_budget_sse_chunks():
                                         yield err_chunk
@@ -647,7 +666,9 @@ async def forward_upstream(
                 emitted_out=emitted_tokens,
                 decision=final_dec,
                 block_reason=(
-                    "stream_terminated_budget" if final_dec == "TERMINATED_BUDGET" else None
+                    "stream_terminated_budget"
+                    if final_dec == "TERMINATED_BUDGET"
+                    else None
                 ),
             )
 

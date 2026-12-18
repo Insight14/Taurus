@@ -91,3 +91,60 @@ export interface IpBanInfo {
   reason: string;
   created_at: string | null;
 }
+
+export interface TierMetrics {
+  tier: string;
+  total_requests: number;
+  allowed_requests: number;
+  blocked_requests: number;
+  rate_limited: number;
+  budget_denied: number;
+  loop_tripped: number;
+  run_budget_denied: number;
+  shed_count: number;
+  cache_hits: number;
+  block_rate_pct: number;
+  cache_hit_rate_pct: number;
+  estimated_spend_usd_micro: number;
+  estimated_spend_usd: number;
+  queue_wait_p50_ms: number;
+  queue_wait_p95_ms: number;
+  queue_wait_p99_ms: number;
+}
+
+export interface SimulationSummary {
+  policy_name: string;
+  seed: number;
+  total_requests: number;
+  allowed_requests: number;
+  blocked_requests: number;
+  rate_limited: number;
+  budget_denied: number;
+  loop_tripped: number;
+  run_budget_denied: number;
+  shed_count: number;
+  cache_hits: number;
+  block_rate_pct: number;
+  cache_hit_rate_pct: number;
+  estimated_spend_usd_micro: number;
+  estimated_spend_usd: number;
+  queue_wait_p50_ms: number;
+  queue_wait_p95_ms: number;
+  queue_wait_p99_ms: number;
+  jains_fairness_index: number;
+  per_tier: Record<string, TierMetrics>;
+}
+
+export interface MetricDeltaRow {
+  metric: string;
+  baseline: number;
+  candidate: number;
+  delta: number;
+  delta_pct: number | null;
+}
+
+export interface ReplayReport {
+  baseline: SimulationSummary;
+  candidate: SimulationSummary;
+  diff_table: MetricDeltaRow[];
+}
