@@ -1,0 +1,299 @@
+"""Admin CRUD routes for virtual keys, tiers, budgets, IP bans, and dev token issuer."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from contextlib import suppress
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import Settings
+from app.core.auth import (
+    IP_BANS_KEY,
+    TIER_CACHE_PREFIX,
+    VKEY_CACHE_PREFIX,
+    AuthResolver,
+    generate_virtual_key,
+    issue_jwt,
+)
+from app.models.db_models import IpBanDB, TierConfigDB, VirtualKeyDB
+from app.models.schemas import (
+    AuthTokenRequest,
+    BudgetUpdateRequest,
+    IpBanCreateRequest,
+    IpBanInfo,
+    TierSchema,
+    TierUpdateRequest,
+    VirtualKeyCreateRequest,
+    VirtualKeyCreateResponse,
+    VirtualKeyInfo,
+)
+
+admin_router = APIRouter(prefix="/admin", tags=["admin"])
+dev_auth_router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+async def require_admin(request: Request) -> None:
+    """Verify admin API key from X-Admin-Key or Bearer token."""
+    settings: Settings = request.app.state.settings
+    admin_key = request.headers.get("x-admin-key")
+    if not admin_key:
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            admin_key = auth.split(None, 1)[1].strip()
+    if not admin_key or admin_key != settings.admin_api_key:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid admin credentials",
+        )
+
+
+def _to_tier_schema(row: TierConfigDB) -> TierSchema:
+    return TierSchema(
+        name=row.name,
+        rpm_limit=row.rpm_limit,
+        window_ms=row.window_ms,
+        default_budget_unit=row.default_budget_unit,
+        default_budget_limit=row.default_budget_limit,
+        allowed_models=list(row.allowed_models or []),
+        queue_weight=row.queue_weight,
+        max_queue_wait_ms=row.max_queue_wait_ms,
+        reservation_mode=row.reservation_mode,
+        fail_open_rate_limit=row.fail_open_rate_limit,
+    )
+
+
+def _to_key_info(row: VirtualKeyDB) -> VirtualKeyInfo:
+    return VirtualKeyInfo(
+        id=row.id,
+        key_prefix=row.key_prefix,
+        name=row.name,
+        tier=row.tier,
+        allowed_models=list(row.allowed_models or []),
+        budget_unit=row.budget_unit,
+        budget_limit=row.budget_limit,
+        budget_period=row.budget_period,
+        is_active=row.is_active,
+        created_at=row.created_at,
+    )
+
+
+@admin_router.post(
+    "/keys",
+    response_model=VirtualKeyCreateResponse,
+    dependencies=[Depends(require_admin)],
+)
+async def create_virtual_key(
+    payload: VirtualKeyCreateRequest,
+    request: Request,
+) -> VirtualKeyCreateResponse:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    redis: Redis = request.app.state.redis
+    raw_key, key_hash, key_prefix = generate_virtual_key()
+    key_id = f"key_{uuid.uuid4().hex[:12]}"
+
+    async with session_factory() as session:
+        tier_row = await session.get(TierConfigDB, payload.tier)
+        if tier_row is None:
+            raise HTTPException(status_code=404, detail=f"Unknown tier '{payload.tier}'")
+
+        row = VirtualKeyDB(
+            id=key_id,
+            key_hash=key_hash,
+            key_prefix=key_prefix,
+            name=payload.name,
+            tier=payload.tier,
+            allowed_models=payload.allowed_models,
+            budget_unit=payload.budget_unit,
+            budget_limit=payload.budget_limit,
+            budget_period=payload.budget_period,
+            is_active=True,
+        )
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+
+    cache_payload = AuthResolver._serialize_vkey(row)
+    with suppress(RedisError):
+        await redis.set(f"{VKEY_CACHE_PREFIX}{key_hash}", json.dumps(cache_payload))
+
+    info = _to_key_info(row)
+    return VirtualKeyCreateResponse(**info.model_dump(), raw_key=raw_key)
+
+
+@admin_router.get(
+    "/keys",
+    response_model=list[VirtualKeyInfo],
+    dependencies=[Depends(require_admin)],
+)
+async def list_virtual_keys(request: Request) -> list[VirtualKeyInfo]:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    async with session_factory() as session:
+        rows = (
+            await session.scalars(select(VirtualKeyDB).order_by(VirtualKeyDB.created_at.desc()))
+        ).all()
+    return [_to_key_info(r) for r in rows]
+
+
+@admin_router.delete("/keys/{key_id}", dependencies=[Depends(require_admin)])
+async def revoke_virtual_key(key_id: str, request: Request) -> dict[str, object]:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    redis: Redis = request.app.state.redis
+
+    async with session_factory() as session:
+        row = await session.get(VirtualKeyDB, key_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Key not found")
+        row.is_active = False
+        row.revoked_at = datetime.now(UTC)
+        key_hash = row.key_hash
+        await session.commit()
+
+    with suppress(RedisError):
+        await redis.delete(f"{VKEY_CACHE_PREFIX}{key_hash}")
+    return {"revoked": True, "key_id": key_id}
+
+
+@admin_router.put(
+    "/budgets/{key_id}",
+    response_model=VirtualKeyInfo,
+    dependencies=[Depends(require_admin)],
+)
+async def update_key_budget(
+    key_id: str,
+    payload: BudgetUpdateRequest,
+    request: Request,
+) -> VirtualKeyInfo:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    redis: Redis = request.app.state.redis
+
+    async with session_factory() as session:
+        row = await session.get(VirtualKeyDB, key_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Key not found")
+        row.budget_unit = payload.budget_unit
+        row.budget_limit = payload.budget_limit
+        row.budget_period = payload.budget_period
+        await session.commit()
+        await session.refresh(row)
+
+    cache_payload = AuthResolver._serialize_vkey(row)
+    with suppress(RedisError):
+        await redis.set(f"{VKEY_CACHE_PREFIX}{row.key_hash}", json.dumps(cache_payload))
+    return _to_key_info(row)
+
+
+@admin_router.get(
+    "/tiers",
+    response_model=list[TierSchema],
+    dependencies=[Depends(require_admin)],
+)
+async def list_tiers(request: Request) -> list[TierSchema]:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    async with session_factory() as session:
+        rows = (await session.scalars(select(TierConfigDB).order_by(TierConfigDB.name))).all()
+    return [_to_tier_schema(r) for r in rows]
+
+
+@admin_router.put(
+    "/tiers/{tier_name}",
+    response_model=TierSchema,
+    dependencies=[Depends(require_admin)],
+)
+async def update_tier(
+    tier_name: str,
+    payload: TierUpdateRequest,
+    request: Request,
+) -> TierSchema:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    redis: Redis = request.app.state.redis
+
+    async with session_factory() as session:
+        row = await session.get(TierConfigDB, tier_name)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Tier '{tier_name}' not found")
+        updates = payload.model_dump(exclude_none=True)
+        for field, value in updates.items():
+            setattr(row, field, value)
+        await session.commit()
+        await session.refresh(row)
+
+    schema = _to_tier_schema(row)
+    with suppress(RedisError):
+        await redis.set(f"{TIER_CACHE_PREFIX}{tier_name}", schema.model_dump_json())
+    return schema
+
+
+@admin_router.get(
+    "/bans",
+    response_model=list[IpBanInfo],
+    dependencies=[Depends(require_admin)],
+)
+async def list_bans(request: Request) -> list[IpBanInfo]:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    async with session_factory() as session:
+        rows = (await session.scalars(select(IpBanDB).order_by(IpBanDB.created_at.desc()))).all()
+    return [IpBanInfo(ip=r.ip, reason=r.reason, created_at=r.created_at) for r in rows]
+
+
+@admin_router.post(
+    "/bans",
+    response_model=IpBanInfo,
+    dependencies=[Depends(require_admin)],
+)
+async def add_ban(payload: IpBanCreateRequest, request: Request) -> IpBanInfo:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    redis: Redis = request.app.state.redis
+
+    async with session_factory() as session:
+        row = await session.get(IpBanDB, payload.ip)
+        if row is None:
+            row = IpBanDB(ip=payload.ip, reason=payload.reason)
+            session.add(row)
+        else:
+            row.reason = payload.reason
+        await session.commit()
+        await session.refresh(row)
+
+    with suppress(RedisError):
+        await redis.sadd(IP_BANS_KEY, payload.ip)  # type: ignore[misc]
+    return IpBanInfo(ip=row.ip, reason=row.reason, created_at=row.created_at)
+
+
+@admin_router.delete("/bans/{ip}", dependencies=[Depends(require_admin)])
+async def remove_ban(ip: str, request: Request) -> dict[str, object]:
+    session_factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    redis: Redis = request.app.state.redis
+
+    async with session_factory() as session:
+        row = await session.get(IpBanDB, ip)
+        if row is None:
+            raise HTTPException(status_code=404, detail="IP ban not found")
+        await session.delete(row)
+        await session.commit()
+
+    with suppress(RedisError):
+        await redis.srem(IP_BANS_KEY, ip)  # type: ignore[misc]
+    return {"removed": True, "ip": ip}
+
+
+@dev_auth_router.post("/token")
+async def dev_issue_token(payload: AuthTokenRequest, request: Request) -> dict[str, str]:
+    """Dev-only JWT issuer endpoint (only mounted when ENV=dev)."""
+    settings: Settings = request.app.state.settings
+    if settings.env != "dev":
+        raise HTTPException(status_code=404, detail="Not found")
+    token = issue_jwt(
+        sub=payload.sub,
+        tier=payload.tier,
+        secret=settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+        expires_in_s=payload.expires_in_s,
+    )
+    return {"access_token": token, "token_type": "bearer"}

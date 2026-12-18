@@ -87,9 +87,7 @@ async def test_chat_completions_streaming_sse_passthrough(
     assert lines[-1] == "data: [DONE]"
     chunks = [json.loads(line[6:]) for line in lines[:-1]]
     content_chunks = [
-        c
-        for c in chunks
-        if c.get("choices") and c["choices"][0]["delta"].get("content")
+        c for c in chunks if c.get("choices") and c["choices"][0]["delta"].get("content")
     ]
     assert len(content_chunks) == 5
     usage_chunks = [c for c in chunks if "usage" in c]
@@ -142,9 +140,7 @@ async def test_rate_limit_window_boundary_and_retry_after(
     assert blocked.retry_after_s >= 1
 
     await asyncio.sleep(0.35)
-    after_window = await limiter.check(
-        "free", "boundary_ip", limit=3, window_ms=window_ms
-    )
+    after_window = await limiter.check("free", "boundary_ip", limit=3, window_ms=window_ms)
     assert after_window.allowed
     assert after_window.remaining == 2
 
@@ -215,9 +211,7 @@ async def test_client_disconnect_cancels_upstream_stream(
             anthropic_base_url=mock_url,
         )
         gw_app = create_app(settings=settings)
-        async with _run_uvicorn(
-            gw_app, gw_port
-        ) as gw_url, httpx.AsyncClient() as client:
+        async with _run_uvicorn(gw_app, gw_port) as gw_url, httpx.AsyncClient() as client:
             await client.post(f"{mock_url}/admin/stats/reset")
 
             async with client.stream(

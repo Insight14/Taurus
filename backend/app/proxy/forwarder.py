@@ -1,9 +1,11 @@
-"""Streaming HTTP forwarder with hop-by-hop stripping and client disconnect cancellation."""
+"""Streaming HTTP forwarder with hop-by-hop stripping, translation, and disconnect handling."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+import uuid
 from collections.abc import AsyncIterator
 
 import httpx
@@ -11,7 +13,8 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.core.security import openai_error_response
-from app.providers.base import UpstreamRequest
+from app.providers.anthropic import AnthropicProvider
+from app.providers.base import Provider, UpstreamRequest
 
 HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
     {
@@ -57,6 +60,8 @@ async def forward_upstream(
     stream: bool,
     taurus_headers: dict[str, str],
     gateway_start_ns: int,
+    provider: Provider | None = None,
+    requested_model: str = "gpt-4o-mini",
 ) -> Response:
     """Forward request to upstream LLM, streaming without buffering on SSE."""
     clean_headers = strip_hop_by_hop_headers(upstream_req.headers)
@@ -92,6 +97,12 @@ async def forward_upstream(
         out_headers = _merge_response_headers(dict(resp.headers), taurus_headers)
         try:
             body_json = resp.json()
+            if (
+                resp.status_code < 400
+                and isinstance(provider, AnthropicProvider)
+                and isinstance(body_json, dict)
+            ):
+                body_json = provider.translate_json_to_openai(body_json, requested_model)
             return JSONResponse(
                 status_code=resp.status_code,
                 content=body_json,
@@ -132,9 +143,7 @@ async def forward_upstream(
             raw_err = await upstream_resp.aread()
         finally:
             await upstream_resp.aclose()
-        out_headers = _merge_response_headers(
-            dict(upstream_resp.headers), taurus_headers
-        )
+        out_headers = _merge_response_headers(dict(upstream_resp.headers), taurus_headers)
         return Response(
             content=raw_err,
             status_code=upstream_resp.status_code,
@@ -144,6 +153,43 @@ async def forward_upstream(
 
     out_headers = _merge_response_headers(dict(upstream_resp.headers), taurus_headers)
     out_headers["Cache-Control"] = "no-cache"
+
+    if isinstance(provider, AnthropicProvider):
+        req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+        input_tokens_acc = [0]
+
+        async def translated_anthropic_stream() -> AsyncIterator[bytes]:
+            try:
+                async for line in upstream_resp.aiter_lines():
+                    if await request.is_disconnected():
+                        break
+                    if not line.startswith("data: "):
+                        continue
+                    raw_data = line[6:].strip()
+                    if not raw_data:
+                        continue
+                    try:
+                        parsed = json.loads(raw_data)
+                    except json.JSONDecodeError:
+                        continue
+                    for out_chunk in provider.translate_sse_line_to_openai(
+                        parsed,
+                        model=requested_model,
+                        req_id=req_id,
+                        input_tokens_acc=input_tokens_acc,
+                    ):
+                        yield out_chunk
+            except (asyncio.CancelledError, GeneratorExit):
+                raise
+            finally:
+                await upstream_resp.aclose()
+
+        return StreamingResponse(
+            translated_anthropic_stream(),
+            status_code=upstream_resp.status_code,
+            headers=out_headers,
+            media_type="text/event-stream",
+        )
 
     async def stream_bytes() -> AsyncIterator[bytes]:
         try:

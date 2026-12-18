@@ -10,19 +10,18 @@ from fastapi import FastAPI, status
 from fastapi.responses import JSONResponse
 from redis.asyncio import ConnectionPool, Redis
 
+from app.api.admin_routes import admin_router, dev_auth_router
 from app.api.chat_routes import router as chat_router
 from app.config import Settings, get_settings
+from app.core.auth import AuthResolver
+from app.core.db import create_db_engine, create_session_factory, init_db
 from app.core.rate_limiter import SlidingWindowLogLimiter
-from app.core.redis_client import (
-    LuaScriptRegistry,
-    create_redis_client,
-    create_redis_pool,
-)
+from app.core.redis_client import LuaScriptRegistry, create_redis_client, create_redis_pool
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Initialize shared Redis pool, Lua scripts, rate limiter, and upstream HTTP pool."""
+    """Initialize Redis pool, Lua scripts, Postgres engine, auth resolver, and HTTP pool."""
     settings: Settings = getattr(app.state, "settings", None) or get_settings()
     app.state.settings = settings
 
@@ -37,9 +36,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     with suppress(Exception):
         await lua_registry.load_all()
 
-    custom_upstream: httpx.AsyncClient | None = getattr(
-        app.state, "custom_upstream_client", None
+    engine = create_db_engine(settings.database_url)
+    session_factory = create_session_factory(engine)
+    with suppress(Exception):
+        await init_db(engine, session_factory)
+
+    auth_resolver = AuthResolver(
+        redis=redis_client,
+        session_factory=session_factory,
+        settings=settings,
     )
+    with suppress(Exception):
+        await auth_resolver.sync_cache_from_db()
+
+    custom_upstream: httpx.AsyncClient | None = getattr(app.state, "custom_upstream_client", None)
     if custom_upstream is not None:
         upstream_client = custom_upstream
         owns_upstream = False
@@ -59,6 +69,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.redis_pool = pool
     app.state.redis = redis_client
     app.state.lua = lua_registry
+    app.state.db_engine = engine
+    app.state.session_factory = session_factory
+    app.state.auth_resolver = auth_resolver
     app.state.rate_limiter = SlidingWindowLogLimiter(lua_registry)
     app.state.upstream_client = upstream_client
 
@@ -69,6 +82,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await upstream_client.aclose()
         await redis_client.aclose()
         await pool.aclose()
+        await engine.dispose()
 
 
 def create_app(
@@ -77,18 +91,21 @@ def create_app(
     upstream_client: httpx.AsyncClient | None = None,
 ) -> FastAPI:
     """Construct the Taurus Shield FastAPI application."""
+    resolved_settings = settings or get_settings()
     app = FastAPI(
         title="Taurus Shield",
         version="0.1.0",
         description="LLM gateway with provable spend guarantees and policy backtesting.",
         lifespan=lifespan,
     )
-    if settings is not None:
-        app.state.settings = settings
+    app.state.settings = resolved_settings
     if upstream_client is not None:
         app.state.custom_upstream_client = upstream_client
 
     app.include_router(chat_router)
+    app.include_router(admin_router)
+    if resolved_settings.env == "dev":
+        app.include_router(dev_auth_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

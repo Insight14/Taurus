@@ -19,8 +19,10 @@ if str(REPO_ROOT / "backend") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "backend"))
 
 from mock_llm.server import app as mock_llm_app  # noqa: E402
+from sqlalchemy import text  # noqa: E402
 
 from app.config import Settings  # noqa: E402
+from app.core.db import create_db_engine, create_session_factory, init_db  # noqa: E402
 from app.main import create_app, lifespan  # noqa: E402
 
 
@@ -51,9 +53,7 @@ async def redis_client(test_redis_url: str) -> AsyncIterator[Redis]:
 @pytest_asyncio.fixture
 async def mock_llm_client() -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=mock_llm_app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://mock-llm:8001"
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://mock-llm:8001") as client:
         yield client
 
 
@@ -63,6 +63,18 @@ async def gateway_client(
     test_database_url: str,
     redis_client: Redis,
 ) -> AsyncIterator[httpx.AsyncClient]:
+    engine = create_db_engine(test_database_url)
+    sf = create_session_factory(engine)
+    await init_db(engine, sf)
+    async with sf() as session:
+        await session.execute(
+            text("TRUNCATE TABLE virtual_keys, ip_bans, audit_logs RESTART IDENTITY")
+        )
+        await session.execute(text("DELETE FROM tiers"))
+        await session.commit()
+    await init_db(engine, sf)
+    await engine.dispose()
+
     settings = Settings(
         env="dev",
         redis_url=test_redis_url,
